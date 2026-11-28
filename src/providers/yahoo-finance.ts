@@ -1,8 +1,8 @@
 /**
  * Yahoo Finance Provider
  *
- * Implements the MarketDataProvider interface for Yahoo Finance API.
- * Free tier with no API key required, but has rate limits (~2000 calls/hour).
+ * Implements the MarketDataProvider interface over the `yahoo-finance2` SDK.
+ * Keyless. Yahoo throttles by IP without a documented quota.
  */
 
 import YahooFinance from "yahoo-finance2";
@@ -49,10 +49,12 @@ type YahooFinanceCtor = typeof YahooFinance;
 const ResolvedYahooFinance: YahooFinanceCtor =
   (YahooFinance as unknown as { default?: YahooFinanceCtor }).default ??
   YahooFinance;
-const yahooFinance = new ResolvedYahooFinance();
 
 export class YahooFinanceProvider extends BaseProvider {
   readonly name = "yahoo-finance";
+
+  /** SDK client, owned by this instance (it holds Yahoo's cookie/crumb state). */
+  private readonly client: InstanceType<YahooFinanceCtor>;
 
   /** Yahoo Finance is keyless; `_credentials` exists for a uniform signature. */
   constructor(
@@ -60,6 +62,7 @@ export class YahooFinanceProvider extends BaseProvider {
     context?: Partial<ProviderContext>,
   ) {
     super(context);
+    this.client = new ResolvedYahooFinance();
   }
 
   /**
@@ -70,7 +73,7 @@ export class YahooFinanceProvider extends BaseProvider {
 
     try {
       const normalizedSymbol = symbol.toUpperCase();
-      const quote = await yahooFinance.quote(normalizedSymbol);
+      const quote = await this.client.quote(normalizedSymbol);
 
       if (!quote) {
         throw new ProviderError(
@@ -114,7 +117,7 @@ export class YahooFinanceProvider extends BaseProvider {
       const normalizedSymbol = symbol.toUpperCase();
 
       // Use historical data endpoint for dividends
-      const result = await yahooFinance.historical(normalizedSymbol, {
+      const result = await this.client.historical(normalizedSymbol, {
         period1: startDate || new Date(Date.now() - 365 * 24 * 60 * 60 * 1000), // Default: 1 year ago
         period2: endDate || new Date(),
         events: "dividends",
@@ -146,7 +149,7 @@ export class YahooFinanceProvider extends BaseProvider {
       const normalizedSymbol = symbol.toUpperCase();
 
       // Use historical data endpoint for splits
-      const result = await yahooFinance.historical(normalizedSymbol, {
+      const result = await this.client.historical(normalizedSymbol, {
         period1: new Date(Date.now() - 5 * 365 * 24 * 60 * 60 * 1000), // 5 years ago
         period2: new Date(),
         events: "split",
@@ -184,7 +187,7 @@ export class YahooFinanceProvider extends BaseProvider {
       const normalizedSymbol = symbol.toUpperCase();
 
       // Use quoteSummary to get earnings calendar
-      const result = await yahooFinance.quoteSummary(normalizedSymbol, {
+      const result = await this.client.quoteSummary(normalizedSymbol, {
         modules: ["earningsHistory", "earningsTrend"],
       });
 
@@ -258,7 +261,7 @@ export class YahooFinanceProvider extends BaseProvider {
     try {
       const normalizedSymbol = symbol.toUpperCase();
 
-      const result = await yahooFinance.historical(normalizedSymbol, {
+      const result = await this.client.historical(normalizedSymbol, {
         period1: startDate,
         period2: endDate,
         interval: "1d",
@@ -282,7 +285,7 @@ export class YahooFinanceProvider extends BaseProvider {
 
     try {
       const normalizedSymbol = symbol.toUpperCase();
-      const result = await yahooFinance.quoteSummary(normalizedSymbol, {
+      const result = await this.client.quoteSummary(normalizedSymbol, {
         modules: ["assetProfile", "price", "defaultKeyStatistics"],
       });
       if (!result) return null;
@@ -306,10 +309,10 @@ export class YahooFinanceProvider extends BaseProvider {
   override async healthCheck(): Promise<boolean> {
     try {
       // Try to fetch a well-known symbol (Apple) as a health check
-      await yahooFinance.quote("AAPL");
+      await this.client.quote("AAPL");
       return true;
     } catch (error) {
-      this.logger.error("[yahoo-finance] Health check failed:", error);
+      this.logger.error("Health check failed:", error);
       return false;
     }
   }

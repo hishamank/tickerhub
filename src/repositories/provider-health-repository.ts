@@ -3,10 +3,8 @@
  *
  * Thin coordinator over the ConfigStore (provider configuration) and
  * HealthMetricsStore (time-series health metrics) ports. Used by health-monitor
- * workflows to read configs and persist/prune reliability metrics.
- *
- * Refactored from the source Drizzle-coupled repository to depend only on the
- * storage ports, so any backend (in-memory, SQLite, custom) works.
+ * workflows to read configs and persist/prune reliability metrics. Depends
+ * only on the storage ports, so any backend (in-memory, SQLite, custom) works.
  */
 
 import type {

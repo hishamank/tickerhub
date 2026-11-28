@@ -1,3 +1,11 @@
+/**
+ * Polygon.io Provider
+ *
+ * Implements the MarketDataProvider interface for the Polygon REST API
+ * (rebranded "Massive" in 2025; api.polygon.io remains valid). Requires an
+ * API key. The free tier serves delayed data.
+ */
+
 import { Decimal } from "decimal.js";
 import { ConfigurationError } from "../errors/index.js";
 import { BaseProvider } from "./base-provider.js";
@@ -222,7 +230,7 @@ export class PolygonProvider extends BaseProvider {
       try {
         return await response.json() as T;
       } catch (error) {
-        this.logger.error("[polygon] Failed to parse response", { context });
+        this.logger.error("Failed to parse response", { context });
         return this.handleHttpError(error, context);
       }
     } catch (error) {

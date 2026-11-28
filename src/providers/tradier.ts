@@ -1,3 +1,14 @@
+/**
+ * Tradier Provider
+ *
+ * Implements the MarketDataProvider interface for the Tradier API. Requires an
+ * API token. Routed for option chains; quotes and history are implemented but
+ * unrouted by default.
+ *
+ * Requests go to Tradier's sandbox host (delayed data), so a sandbox token is
+ * expected.
+ */
+
 import { Decimal } from "decimal.js";
 import { ConfigurationError } from "../errors/index.js";
 import { BaseProvider } from "./base-provider.js";

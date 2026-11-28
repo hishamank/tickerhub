@@ -112,7 +112,7 @@ export class CoinGeckoProvider extends BaseProvider {
       const priceData = data[coingeckoId];
 
       if (!priceData) {
-        this.logger.warn(`[coingecko] No price data for ${coingeckoId}`);
+        this.logger.warn(`No price data for ${coingeckoId}`);
         throw new ProviderError(
           ProviderErrorCode.PROVIDER_ERROR,
           `No price data available for ${coingeckoId}`,
@@ -147,7 +147,7 @@ export class CoinGeckoProvider extends BaseProvider {
       };
 
       this.logger.debug(
-        `[coingecko] Fetched price for ${symbol}: $${price.toFixed(2)}`,
+        `Fetched price for ${symbol}: $${price.toFixed(2)}`,
       );
       return quote;
     } catch (error) {
@@ -155,7 +155,7 @@ export class CoinGeckoProvider extends BaseProvider {
         throw error;
       }
 
-      this.logger.error(`[coingecko] Failed to fetch price for ${symbol}:`, error);
+      this.logger.error(`Failed to fetch price for ${symbol}:`, error);
       throw new ProviderError(
         ProviderErrorCode.NETWORK_ERROR,
         `Network error: ${error instanceof Error ? error.message : String(error)}`,
@@ -233,11 +233,11 @@ export class CoinGeckoProvider extends BaseProvider {
       }
 
       this.logger.debug(
-        `[coingecko] Fetched batch prices for ${results.size} symbols`,
+        `Fetched batch prices for ${results.size} symbols`,
       );
       return results;
     } catch (error) {
-      this.logger.error("[coingecko] Batch quote fetch failed:", error);
+      this.logger.error("Batch quote fetch failed:", error);
       throw new ProviderError(
         ProviderErrorCode.NETWORK_ERROR,
         `Network error: ${error instanceof Error ? error.message : String(error)}`,

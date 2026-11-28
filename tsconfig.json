@@ -10,8 +10,8 @@
     "moduleDetection": "force",
     "moduleResolution": "NodeNext",
     "noUncheckedIndexedAccess": true,
-    // Disabled to match the source package: provider response mappings assign
-    // optional fields as `T | undefined`. Every other strict flag stays on.
+    // Off: provider response mappers assign optional fields as `T | undefined`
+    // (e.g. `open: toNumber(raw.open)`). Every other strict flag stays on.
     "exactOptionalPropertyTypes": false,
     "noImplicitReturns": true,
     "noImplicitOverride": true,

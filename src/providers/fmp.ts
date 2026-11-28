@@ -2,7 +2,7 @@
  * Financial Modeling Prep (FMP) Provider
  *
  * Implements the MarketDataProvider interface for FMP API.
- * Requires API key. Free tier: 250 calls/day.
+ * Requires API key.
  *
  * Thin HTTP/orchestration layer: response shapes live in `fmp-types.ts` and
  * pure transforms + status handling in `fmp-mappers.ts`. 403 responses degrade
@@ -291,13 +291,13 @@ export class FMPProvider extends BaseProvider {
       );
       if (response.status === 403) {
         this.logger.warn(
-          "[fmp] Health check returned 403 - API key may be invalid or paid plan required",
+          "Health check returned 403 - API key may be invalid or paid plan required",
         );
         return false;
       }
       return response.ok;
     } catch (error) {
-      this.logger.error("[fmp] Health check failed:", error);
+      this.logger.error("Health check failed:", error);
       return false;
     }
   }

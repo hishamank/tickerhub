@@ -102,10 +102,12 @@ describe("createAggregator", () => {
 
     await service.getQuote("AAPL");
 
-    expect(lines).toContain("my-feed says hello");
-    expect(lines.some((line) => line.includes("Provider registry loaded"))).toBe(
-      true,
-    );
+    expect(lines).toContain("[my-feed] my-feed says hello");
+    expect(
+      lines.some((line) =>
+        line.startsWith("[provider-registry] Provider registry loaded"),
+      ),
+    ).toBe(true);
     for (const spy of consoleSpies) expect(spy).not.toHaveBeenCalled();
   });
 

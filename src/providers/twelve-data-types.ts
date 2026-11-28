@@ -56,42 +56,6 @@ export interface TwelveDataTimeSeriesResponse {
 }
 
 /**
- * Handle non-OK HTTP status codes from Twelve Data.
- */
-export function handleHttpStatus(status: number, symbol: string): never {
-  if (status === 429) {
-    throw new ProviderError(
-      ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-      "Twelve Data rate limit exceeded",
-      true,
-      60,
-    );
-  }
-
-  if (status === 401 || status === 403) {
-    throw new ProviderError(
-      ProviderErrorCode.AUTHENTICATION_FAILED,
-      "Twelve Data authentication failed — check API key",
-      false,
-    );
-  }
-
-  if (status === 404) {
-    throw new ProviderError(
-      ProviderErrorCode.SYMBOL_NOT_FOUND,
-      `Symbol ${symbol} not found on Twelve Data`,
-      false,
-    );
-  }
-
-  throw new ProviderError(
-    ProviderErrorCode.NETWORK_ERROR,
-    `Twelve Data API returned ${status}`,
-    true,
-  );
-}
-
-/**
  * Handle Twelve Data error responses that arrive with HTTP 200.
  * Common codes: 400 (bad request), 401 (unauthorized), 429 (rate limit).
  */

@@ -1,5 +1,14 @@
+/**
+ * Marketstack Provider
+ *
+ * Implements the MarketDataProvider interface for the Marketstack end-of-day
+ * API. Requires an access key. A last-resort fallback for international
+ * tickers: the free tier allows only 100 requests/month.
+ */
+
 import { ConfigurationError } from "../errors/index.js";
 import { BaseProvider } from "./base-provider.js";
+import { httpStatusError } from "./provider-utils.js";
 import type {
   ProviderContext,
   ProviderDefinition,
@@ -8,6 +17,9 @@ import type { ProviderCredentials } from "../ports/credential-provider.js";
 import type { QuoteData } from "../types/index.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import { QuoteDataSchema, validateData } from "../types/validation.js";
+
+/** The quota is monthly: once spent, back off for a day at a time. */
+const MONTHLY_QUOTA_BACKOFF_SECONDS = 86_400;
 
 interface MarketstackEodRecord {
   symbol?: string;
@@ -63,7 +75,9 @@ export class MarketstackProvider extends BaseProvider {
       const response = await this.http.fetch(url);
 
       if (!response.ok) {
-        throw this.mapHttpError(response.status);
+        throw httpStatusError("Marketstack", response, {
+          retryAfterSeconds: MONTHLY_QUOTA_BACKOFF_SECONDS,
+        });
       }
 
       const payload = (await response.json()) as MarketstackLatestResponse;
@@ -101,39 +115,6 @@ export class MarketstackProvider extends BaseProvider {
     }
   }
 
-  private mapHttpError(status: number): ProviderError {
-    if (status === 401 || status === 403) {
-      return new ProviderError(
-        ProviderErrorCode.AUTHENTICATION_FAILED,
-        "Marketstack authentication failed - check API key",
-        false,
-      );
-    }
-
-    if (status === 404) {
-      return new ProviderError(
-        ProviderErrorCode.SYMBOL_NOT_FOUND,
-        "Marketstack symbol not found",
-        false,
-      );
-    }
-
-    if (status === 429) {
-      return new ProviderError(
-        ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-        "Marketstack rate limit exceeded",
-        true,
-        86400,
-      );
-    }
-
-    return new ProviderError(
-      ProviderErrorCode.NETWORK_ERROR,
-      `Marketstack API returned ${status}`,
-      true,
-    );
-  }
-
   private mapPayloadError(message?: string): ProviderError {
     const normalizedMessage = message?.toLowerCase() ?? "";
 
@@ -153,7 +134,7 @@ export class MarketstackProvider extends BaseProvider {
         ProviderErrorCode.RATE_LIMIT_EXCEEDED,
         message ?? "Marketstack rate limit exceeded",
         true,
-        86400,
+        MONTHLY_QUOTA_BACKOFF_SECONDS,
       );
     }
 

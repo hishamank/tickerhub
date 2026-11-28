@@ -18,3 +18,17 @@ export const silentLogger: Logger = Object.freeze({
   warn(): void {},
   error(): void {},
 });
+
+/**
+ * Wrap a logger so every message is prefixed with `[scope]`. Used when one
+ * injected logger serves every component, so its output stays attributable.
+ */
+export function scopedLogger(logger: Logger, scope: string): Logger {
+  const prefix = `[${scope}] `;
+  return {
+    debug: (message, context) => logger.debug(prefix + message, context),
+    info: (message, context) => logger.info(prefix + message, context),
+    warn: (message, context) => logger.warn(prefix + message, context),
+    error: (message, context) => logger.error(prefix + message, context),
+  };
+}

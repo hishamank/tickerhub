@@ -2,15 +2,14 @@
  * Twelve Data Provider
  *
  * Implements the MarketDataProvider interface for the Twelve Data API.
- * Requires API key. Free tier: 8 calls/min, 800 calls/day.
- * Covers stocks, forex, and crypto.
+ * Requires API key. Covers stocks, forex, and crypto.
  *
  * Twelve Data uses slash notation for forex (EUR/USD) and crypto (BTC/USD),
  * so symbol validation is relaxed compared to stock-only providers.
  */
 
 import { ConfigurationError } from "../errors/index.js";
-import { validateSymbol } from "./provider-utils.js";
+import { httpStatusError, validateSymbol } from "./provider-utils.js";
 import { BaseProvider } from "./base-provider.js";
 import type {
   ProviderContext,
@@ -28,7 +27,7 @@ import type {
   TwelveDataErrorResponse,
   TwelveDataTimeSeriesResponse,
 } from "./twelve-data-types.js";
-import { handleHttpStatus, handleApiError } from "./twelve-data-types.js";
+import { handleApiError } from "./twelve-data-types.js";
 
 
 export class TwelveDataProvider extends BaseProvider {
@@ -66,7 +65,7 @@ export class TwelveDataProvider extends BaseProvider {
       const response = await this.http.fetch(url);
 
       if (!response.ok) {
-        handleHttpStatus(response.status, symbol);
+        throw httpStatusError("Twelve Data", response, { symbol });
       }
 
       const data = (await response.json()) as
@@ -128,7 +127,7 @@ export class TwelveDataProvider extends BaseProvider {
       const response = await this.http.fetch(url);
 
       if (!response.ok) {
-        handleHttpStatus(response.status, symbol);
+        throw httpStatusError("Twelve Data", response, { symbol });
       }
 
       const data = (await response.json()) as TwelveDataTimeSeriesResponse;
@@ -176,7 +175,7 @@ export class TwelveDataProvider extends BaseProvider {
 
       return true;
     } catch (error) {
-      this.logger.error("[twelve-data] Health check failed:", error);
+      this.logger.error("Health check failed:", error);
       return false;
     }
   }

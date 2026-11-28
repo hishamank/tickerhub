@@ -2,7 +2,7 @@
  * Alpaca Markets Data Provider
  *
  * Implements the MarketDataProvider interface for Alpaca Markets API.
- * Requires API Key ID + Secret Key. Free tier: 10,000 calls/min (IEX data).
+ * Requires API Key ID + Secret Key.
  *
  * Endpoints used:
  * - GET /v2/stocks/{symbol}/snapshot — Latest quote, trade, and daily bar
@@ -108,7 +108,7 @@ export class AlpacaProvider extends BaseProvider {
 
         if (response.status === 403) {
           this.logger.warn(
-            `[alpaca] 403 Forbidden for quote for ${normalizedSymbol}`,
+            `403 Forbidden for quote for ${normalizedSymbol}`,
           );
           return null;
         }
@@ -215,7 +215,7 @@ export class AlpacaProvider extends BaseProvider {
 
           if (response.status === 403) {
             this.logger.warn(
-              `[alpaca] 403 Forbidden for historical prices for ${normalizedSymbol}`,
+              `403 Forbidden for historical prices for ${normalizedSymbol}`,
             );
             return [];
           }
@@ -276,7 +276,7 @@ export class AlpacaProvider extends BaseProvider {
       const response = await this.http.fetch(url, { headers: this.buildHeaders() });
       return response.ok;
     } catch (error) {
-      this.logger.error("[alpaca] Health check failed:", error);
+      this.logger.error("Health check failed:", error);
       return false;
     }
   }

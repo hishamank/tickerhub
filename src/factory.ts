@@ -14,7 +14,7 @@ import type { ConfigStore } from "./ports/config-store.js";
 import type { HealthMetricsStore } from "./ports/health-store.js";
 import type { RateLimitStore } from "./ports/rate-limit-store.js";
 
-import type { LoggerFactory } from "./logging/index.js";
+import { scopedLogger, type LoggerFactory } from "./logging/index.js";
 import { ConsoleLogger } from "./adapters/logging/console-logger.js";
 import { InMemoryCache } from "./adapters/cache/in-memory-cache.js";
 import {
@@ -52,8 +52,9 @@ import { ProviderAggregatorService } from "./services/provider-aggregator.servic
 
 export interface CreateAggregatorOptions {
   /**
-   * Logger for all internal components. Default: one `ConsoleLogger` per
-   * component, named after it and writing `info` and above.
+   * Logger for all internal components; each message is prefixed with the
+   * `[component]` that wrote it. Default: one `ConsoleLogger` per component,
+   * writing `info` and above.
    */
   logger?: Logger;
   /** Cache backend. Default: in-memory TTL cache. */
@@ -136,7 +137,7 @@ export function createAggregator(
 ): Aggregator {
   const { logger } = options;
   const loggerFor: LoggerFactory = logger
-    ? () => logger
+    ? (scope) => scopedLogger(logger, scope)
     : (scope) => new ConsoleLogger(scope);
 
   const definitions = mergeProviderDefinitions(options.providers);
@@ -163,6 +164,11 @@ export function createAggregator(
     priorities: { ...DEFAULT_PROVIDER_PRIORITIES, ...options.priorities },
     logger: loggerFor("provider-registry"),
   });
+  // Warm the routing table now so the first request does not pay for the
+  // store read. A failure here is not fatal: the first query retries the load
+  // and reports it.
+  registry.load().catch(() => {});
+
   const http = createHttpClient(options.http);
   const pool = new ProviderPool({
     contextFor: (name) => ({ logger: loggerFor(name), http }),

@@ -2,7 +2,7 @@
  * Exchange suffix → currency / exchange mapping.
  *
  * Maps international exchange suffixes (e.g. .CO, .L, .T) to native trading
- * currency (ISO 4217) and exchange code. Vendored from `@repo/markets`.
+ * currency (ISO 4217) and exchange code.
  *
  * NOTE: suffix-less ADR-mapped symbols (e.g. NOVOBC, ASML) resolve to "USD"
  * because providers return USD-priced quotes via ADR fallback. The native

@@ -1,14 +1,13 @@
-import { ConfigurationError } from "../errors/index.js";
 /**
  * Tiingo Provider
  *
- * Implements the MarketDataProvider interface for Tiingo API.
- * Requires API key. Free tier: 500 calls/hour.
- *
- * Supports prices, dividends, and historical data.
+ * Implements the MarketDataProvider interface for the Tiingo API (end-of-day
+ * prices, dividends, and historical data). Requires an API key.
  */
 
+import { ConfigurationError } from "../errors/index.js";
 import { BaseProvider } from "./base-provider.js";
+import { httpStatusError } from "./provider-utils.js";
 import type {
   ProviderContext,
   ProviderDefinition,
@@ -26,6 +25,9 @@ import {
   validateData,
 } from "../types/validation.js";
 
+
+/** Tiingo's binding free-tier quota is hourly: back off for the window. */
+const HOURLY_QUOTA_BACKOFF_SECONDS = 3600;
 
 interface TiingoPrice {
   date: string;
@@ -71,36 +73,10 @@ export class TiingoProvider extends BaseProvider {
       const response = await this.http.fetch(url);
 
       if (!response.ok) {
-        if (response.status === 429) {
-          throw new ProviderError(
-            ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-            "Tiingo rate limit exceeded",
-            true,
-            3600,
-          );
-        }
-
-        if (response.status === 401 || response.status === 403) {
-          throw new ProviderError(
-            ProviderErrorCode.AUTHENTICATION_FAILED,
-            "Tiingo authentication failed - check API key",
-            false,
-          );
-        }
-
-        if (response.status === 404) {
-          throw new ProviderError(
-            ProviderErrorCode.SYMBOL_NOT_FOUND,
-            `Symbol ${normalizedSymbol} not found`,
-            false,
-          );
-        }
-
-        throw new ProviderError(
-          ProviderErrorCode.NETWORK_ERROR,
-          `Tiingo API returned ${response.status}`,
-          true,
-        );
+        throw httpStatusError("Tiingo", response, {
+          retryAfterSeconds: HOURLY_QUOTA_BACKOFF_SECONDS,
+          symbol: normalizedSymbol,
+        });
       }
 
       const data = (await response.json()) as TiingoPrice[];
@@ -167,22 +143,10 @@ export class TiingoProvider extends BaseProvider {
       const response = await this.http.fetch(url);
 
       if (!response.ok) {
-        if (response.status === 429) {
-          throw new ProviderError(
-            ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-            "Tiingo rate limit exceeded",
-            true,
-            3600,
-          );
-        }
-        if (response.status === 404) {
-          return []; // Symbol not found, return empty
-        }
-        throw new ProviderError(
-          ProviderErrorCode.NETWORK_ERROR,
-          `Tiingo API returned ${response.status}`,
-          true,
-        );
+        if (response.status === 404) return []; // unknown symbol
+        throw httpStatusError("Tiingo", response, {
+          retryAfterSeconds: HOURLY_QUOTA_BACKOFF_SECONDS,
+        });
       }
 
       const data = (await response.json()) as TiingoPrice[];
@@ -234,22 +198,10 @@ export class TiingoProvider extends BaseProvider {
       const response = await this.http.fetch(url);
 
       if (!response.ok) {
-        if (response.status === 429) {
-          throw new ProviderError(
-            ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-            "Tiingo rate limit exceeded",
-            true,
-            3600,
-          );
-        }
-        if (response.status === 404) {
-          return []; // Symbol not found
-        }
-        throw new ProviderError(
-          ProviderErrorCode.NETWORK_ERROR,
-          `Tiingo API returned ${response.status}`,
-          true,
-        );
+        if (response.status === 404) return []; // unknown symbol
+        throw httpStatusError("Tiingo", response, {
+          retryAfterSeconds: HOURLY_QUOTA_BACKOFF_SECONDS,
+        });
       }
 
       const data = (await response.json()) as TiingoPrice[];
@@ -286,7 +238,7 @@ export class TiingoProvider extends BaseProvider {
       const response = await this.http.fetch(url);
       return response.ok;
     } catch (error) {
-      this.logger.error("[tiingo] Health check failed:", error);
+      this.logger.error("Health check failed:", error);
       return false;
     }
   }

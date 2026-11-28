@@ -88,7 +88,11 @@ export {
 } from "./adapters/index.js";
 
 // === Logging ===
-export { silentLogger, type LoggerFactory } from "./logging/index.js";
+export {
+  silentLogger,
+  scopedLogger,
+  type LoggerFactory,
+} from "./logging/index.js";
 
 // === HTTP ===
 export {

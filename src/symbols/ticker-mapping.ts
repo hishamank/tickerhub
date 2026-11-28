@@ -2,8 +2,7 @@
  * International ticker → US ADR resolution.
  *
  * Resolves international tickers to their US-traded equivalents so holdings can
- * be priced through US market-data providers. Vendored from `@repo/markets`;
- * trimmed to the functions the aggregator uses.
+ * be priced through US market-data providers.
  */
 
 import mappingsData from "./data/ticker-mappings.json" with { type: "json" };

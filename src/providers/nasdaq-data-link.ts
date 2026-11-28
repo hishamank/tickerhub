@@ -110,7 +110,7 @@ export class NasdaqDataLinkProvider extends BaseProvider {
       const response = await this.http.fetch(url);
       return response.ok;
     } catch {
-      this.logger.error("[nasdaq-data-link] Health check failed");
+      this.logger.error("Health check failed");
       return false;
     }
   }
@@ -141,7 +141,7 @@ export class NasdaqDataLinkProvider extends BaseProvider {
     }
 
     if (response.status === 404) {
-      this.logger.warn(`[nasdaq-data-link] Series ${seriesId} not found`);
+      this.logger.warn(`Series ${seriesId} not found`);
       return null;
     }
 
@@ -167,7 +167,7 @@ export class NasdaqDataLinkProvider extends BaseProvider {
 
     const dataset = body?.dataset;
     if (!dataset?.data || dataset.data.length === 0) {
-      this.logger.warn(`[nasdaq-data-link] No data for series ${seriesId}`);
+      this.logger.warn(`No data for series ${seriesId}`);
       return null;
     }
 
@@ -180,7 +180,7 @@ export class NasdaqDataLinkProvider extends BaseProvider {
     const value = Number(latestRow[1]);
 
     if (Number.isNaN(value)) {
-      this.logger.warn(`[nasdaq-data-link] Non-numeric value for ${seriesId}`);
+      this.logger.warn(`Non-numeric value for ${seriesId}`);
       return null;
     }
 

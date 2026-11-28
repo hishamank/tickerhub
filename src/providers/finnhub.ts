@@ -2,7 +2,7 @@
  * Finnhub Provider
  *
  * Implements the MarketDataProvider interface for the Finnhub REST API
- * (https://finnhub.io/api/v1). Requires an API key. Free tier: 60 calls/min.
+ * (https://finnhub.io/api/v1). Requires an API key.
  *
  * Uses native fetch (no SDK) so the package carries no axios dependency.
  * Response shapes live in `finnhub-types.ts`, pure transforms in
@@ -321,7 +321,7 @@ export class FinnhubProvider extends BaseProvider {
       await this.get<FinnhubQuote>("/quote", { symbol: "AAPL" });
       return true;
     } catch (error) {
-      this.logger.error("[finnhub] Health check failed:", error);
+      this.logger.error("Health check failed:", error);
       return false;
     }
   }

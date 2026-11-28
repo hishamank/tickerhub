@@ -2,7 +2,7 @@
  * Crypto symbol → CoinGecko ID mapping.
  *
  * Static mapping from common crypto symbols to CoinGecko coin IDs, used for
- * fetching crypto prices. Vendored from the source monorepo's `@repo/markets`.
+ * fetching crypto prices.
  */
 
 import cryptoIdsMap from "./data/crypto-ids.json" with { type: "json" };

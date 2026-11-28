@@ -3,7 +3,7 @@ import { ConfigurationError } from "../errors/index.js";
  * Alpha Vantage Provider
  *
  * Implements the MarketDataProvider interface for Alpha Vantage API.
- * Requires API key. Free tier: 5 calls/minute, 500 calls/day.
+ * Requires API key.
  *
  * Note: Dividend data requires premium API access (TIME_SERIES_DAILY_ADJUSTED).
  * For dividends, prefer Yahoo Finance, FMP, or Finnhub providers.
@@ -196,7 +196,7 @@ export class AlphaVantageProvider extends BaseProvider {
       // For production, use TIME_SERIES_DAILY_ADJUSTED which requires premium
       // For now, return empty array with a warning
       this.logger.warn(
-        `[alpha-vantage] Dividend data requires premium API access for ${normalizedSymbol}`,
+        `Dividend data requires premium API access for ${normalizedSymbol}`,
       );
       return [];
     } catch (error) {
@@ -310,7 +310,7 @@ export class AlphaVantageProvider extends BaseProvider {
       //
       // Recommendation: Use YahooFinanceProvider for event data
       this.logger.debug(
-        `[alpha-vantage] Events not available for ${normalizedSymbol} - use Yahoo Finance provider instead`,
+        `Events not available for ${normalizedSymbol} - use Yahoo Finance provider instead`,
       );
       return [];
     } catch (error) {
@@ -349,7 +349,7 @@ export class AlphaVantageProvider extends BaseProvider {
       const response = await this.http.fetch(url);
       return response.ok;
     } catch (error) {
-      this.logger.error("[alpha-vantage] Health check failed:", error);
+      this.logger.error("Health check failed:", error);
       return false;
     }
   }
