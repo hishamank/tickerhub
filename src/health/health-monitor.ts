@@ -1,13 +1,18 @@
 /**
- * Health Monitor Service
+ * Health Monitor
  *
- * Tracks provider health by monitoring success/failure rates and response times.
- * Maintains a sliding window of recent requests to calculate health metrics.
+ * The live, in-memory health picture per provider: a sliding window of recent
+ * requests and the metrics derived from it.
  *
- * Migrated from @repo/market-data
+ * Status has two sources, in order of authority:
+ *  - availability, reported by the caller that owns the circuit breaker
+ *    (`setAvailability`): a provider whose breaker is open is `disabled`, one
+ *    being probed is `degraded`;
+ *  - the failure rate of the window: an available provider failing more than
+ *    `degradedFailureRate` of its recent requests is `degraded`.
  */
 
-import type { ProviderStatus } from '../types/provider.js';
+import type { ProviderStatus } from "../types/provider.js";
 
 export interface HealthMetrics {
   successCount: number;
@@ -26,42 +31,44 @@ export interface RequestResult {
   error?: string;
 }
 
-/**
- * Health Monitor for tracking provider health metrics
- */
+/** Whether the provider can currently be called at all. */
+export type ProviderAvailability = "available" | "recovering" | "unavailable";
+
+export interface HealthMonitorOptions {
+  /** Requests kept in the sliding window. Default: 10. */
+  windowSize?: number;
+  /** Failure rate above which an available provider is `degraded`. Default: 0.3. */
+  degradedFailureRate?: number;
+  /** Requests needed before the failure rate is trusted. Default: 5. */
+  minRequestsForRate?: number;
+}
+
+interface ProviderState {
+  metrics: HealthMetrics;
+  recent: RequestResult[];
+  availability: ProviderAvailability;
+}
+
 export class HealthMonitor {
-  private metrics: Map<string, HealthMetrics> = new Map();
-  private recentRequests: Map<string, RequestResult[]> = new Map();
-  private readonly maxRecentRequests = 10; // Track last 10 requests for success rate
+  private readonly providers = new Map<string, ProviderState>();
+  private readonly windowSize: number;
+  private readonly degradedFailureRate: number;
+  private readonly minRequestsForRate: number;
 
-  /**
-   * Record a request result for a provider
-   * @param providerName - Name of the provider
-   * @param result - Request result (success/failure, latency, etc.)
-   */
+  constructor(options: HealthMonitorOptions = {}) {
+    this.windowSize = options.windowSize ?? 10;
+    this.degradedFailureRate = options.degradedFailureRate ?? 0.3;
+    this.minRequestsForRate = options.minRequestsForRate ?? 5;
+  }
+
+  /** Record a request result for a provider and refresh its metrics. */
   recordRequest(providerName: string, result: RequestResult): void {
-    // Initialize if first request
-    if (!this.metrics.has(providerName)) {
-      this.metrics.set(providerName, {
-        successCount: 0,
-        failureCount: 0,
-        avgLatencyMs: 0,
-        consecutiveFailures: 0,
-        status: 'enabled',
-      });
-      this.recentRequests.set(providerName, []);
-    }
+    const state = this.stateFor(providerName);
+    const { metrics, recent } = state;
 
-    const metrics = this.metrics.get(providerName)!;
-    const recent = this.recentRequests.get(providerName)!;
-
-    // Add to recent requests (maintain sliding window of last 10)
     recent.push(result);
-    if (recent.length > this.maxRecentRequests) {
-      recent.shift();
-    }
+    if (recent.length > this.windowSize) recent.shift();
 
-    // Update metrics based on result
     if (result.success) {
       metrics.consecutiveFailures = 0;
       metrics.lastSuccessAt = result.timestamp;
@@ -70,118 +77,98 @@ export class HealthMonitor {
       metrics.lastFailureAt = result.timestamp;
     }
 
-    // Recalculate success/failure counts from recent window
-    metrics.successCount = recent.filter((r) => r.success).length;
-    metrics.failureCount = recent.filter((r) => !r.success).length;
-
-    // Recalculate average latency from successful requests
-    const successfulRequests = recent.filter((r) => r.success);
-    if (successfulRequests.length > 0) {
-      const totalLatency = successfulRequests.reduce(
-        (sum, r) => sum + r.latencyMs,
-        0
-      );
-      metrics.avgLatencyMs = Math.round(
-        totalLatency / successfulRequests.length
-      );
+    const successes = recent.filter((r) => r.success);
+    metrics.successCount = successes.length;
+    metrics.failureCount = recent.length - successes.length;
+    if (successes.length > 0) {
+      const totalLatency = successes.reduce((sum, r) => sum + r.latencyMs, 0);
+      metrics.avgLatencyMs = Math.round(totalLatency / successes.length);
     }
+
+    metrics.status = this.deriveStatus(state);
   }
 
   /**
-   * Get current health metrics for a provider
-   * @param providerName - Name of the provider
-   * @returns Current health metrics or null if no data
+   * Report whether the provider can be called (driven by its circuit breaker).
+   * Overrides the failure-rate status while the provider is not `available`.
    */
+  setAvailability(
+    providerName: string,
+    availability: ProviderAvailability,
+  ): void {
+    const state = this.stateFor(providerName);
+    state.availability = availability;
+    state.metrics.status = this.deriveStatus(state);
+  }
+
+  /** Current health metrics for a provider, or null if it was never called. */
   getMetrics(providerName: string): HealthMetrics | null {
-    return this.metrics.get(providerName) || null;
+    return this.providers.get(providerName)?.metrics ?? null;
   }
 
-  /**
-   * Get all provider health metrics
-   * @returns Map of provider names to their health metrics
-   */
+  /** Health metrics for every provider that has been called. */
   getAllMetrics(): Map<string, HealthMetrics> {
-    return new Map(this.metrics);
+    const all = new Map<string, HealthMetrics>();
+    for (const [name, state] of this.providers) all.set(name, state.metrics);
+    return all;
   }
 
-  /**
-   * Get the recent request window for a provider (oldest first).
-   * @param providerName - Name of the provider
-   * @returns Copy of the recent request results, or an empty array
-   */
+  /** The recent request window for a provider (oldest first). */
   getRecentRequests(providerName: string): RequestResult[] {
-    return [...(this.recentRequests.get(providerName) ?? [])];
+    return [...(this.providers.get(providerName)?.recent ?? [])];
   }
 
-  /**
-   * Update provider status
-   * @param providerName - Name of the provider
-   * @param status - New status
-   */
-  updateStatus(providerName: string, status: ProviderStatus): void {
-    const metrics = this.metrics.get(providerName);
-    if (metrics) {
-      metrics.status = status;
-    }
-  }
-
-  /**
-   * Calculate success rate for a provider (0.0 - 1.0)
-   * @param providerName - Name of the provider
-   * @returns Success rate or null if no data
-   */
+  /** Success rate over the window (0.0–1.0), or null if there is no data. */
   getSuccessRate(providerName: string): number | null {
-    const metrics = this.metrics.get(providerName);
-    if (!metrics) {
-      return null;
-    }
-
+    const metrics = this.getMetrics(providerName);
+    if (!metrics) return null;
     const total = metrics.successCount + metrics.failureCount;
-    if (total === 0) {
-      return null;
-    }
-
-    return metrics.successCount / total;
+    return total === 0 ? null : metrics.successCount / total;
   }
 
-  /**
-   * Check if provider is healthy based on metrics
-   * @param providerName - Name of the provider
-   * @returns true if provider is healthy
-   */
+  /** False only for a provider that is currently `disabled`. */
   isHealthy(providerName: string): boolean {
-    const metrics = this.metrics.get(providerName);
-    if (!metrics) {
-      return true; // No data yet, assume healthy
-    }
-
-    // Provider is unhealthy if disabled
-    if (metrics.status === 'disabled') {
-      return false;
-    }
-
-    // Provider is degraded but operational
-    if (metrics.status === 'degraded') {
-      return true; // Can still use, but with lower priority
-    }
-
-    return true;
+    return this.getMetrics(providerName)?.status !== "disabled";
   }
 
-  /**
-   * Reset metrics for a provider (useful for testing)
-   * @param providerName - Name of the provider
-   */
+  /** Forget a provider's health history. */
   reset(providerName: string): void {
-    this.metrics.delete(providerName);
-    this.recentRequests.delete(providerName);
+    this.providers.delete(providerName);
   }
 
-  /**
-   * Reset all metrics (useful for testing)
-   */
+  /** Forget all health history. */
   resetAll(): void {
-    this.metrics.clear();
-    this.recentRequests.clear();
+    this.providers.clear();
+  }
+
+  private stateFor(providerName: string): ProviderState {
+    let state = this.providers.get(providerName);
+    if (!state) {
+      state = {
+        metrics: {
+          successCount: 0,
+          failureCount: 0,
+          avgLatencyMs: 0,
+          consecutiveFailures: 0,
+          status: "enabled",
+        },
+        recent: [],
+        availability: "available",
+      };
+      this.providers.set(providerName, state);
+    }
+    return state;
+  }
+
+  private deriveStatus(state: ProviderState): ProviderStatus {
+    if (state.availability === "unavailable") return "disabled";
+    if (state.availability === "recovering") return "degraded";
+
+    const { successCount, failureCount } = state.metrics;
+    const total = successCount + failureCount;
+    if (total < this.minRequestsForRate) return "enabled";
+    return failureCount / total > this.degradedFailureRate
+      ? "degraded"
+      : "enabled";
   }
 }

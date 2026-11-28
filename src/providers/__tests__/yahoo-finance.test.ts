@@ -17,7 +17,7 @@ vi.mock("yahoo-finance2", () => ({
 }));
 
 import { ProviderErrorCode } from "../../types/provider.js";
-import { YahooFinanceProvider } from "../yahoo-finance.js";
+import { YahooFinanceProvider, yahooFinanceDefinition } from "../yahoo-finance.js";
 
 describe("YahooFinanceProvider", () => {
   beforeEach(() => {
@@ -29,7 +29,7 @@ describe("YahooFinanceProvider", () => {
   it("exposes correct metadata and needs no key", () => {
     const p = new YahooFinanceProvider();
     expect(p.name).toBe("yahoo-finance");
-    expect(p.supportedDataTypes).toContain("prices");
+    expect(yahooFinanceDefinition.capabilities).toContain("prices");
   });
 
   it("fetches and maps a quote", async () => {

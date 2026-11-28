@@ -1,30 +1,55 @@
 /**
- * SWR Cache Implementation
+ * SWR Cache
  *
- * Implements Stale-While-Revalidate caching strategy over an injected Cache.
+ * Stale-while-revalidate over an injected `Cache` backend. An entry moves
+ * through three phases:
  *
- * Flow:
- * 1. Check cache
- * 2. If fresh → return cached data
- * 3. If stale → return cached data + trigger background refresh
- * 4. If expired/miss → fetch and cache
- * 5. If fetch fails + stale cache exists → return stale (graceful degradation)
+ *   fetchedAt ──fresh──▶ staleAt ──stale──▶ expiresAt ──retained──▶ evicted
+ *
+ *  - fresh    → served from cache;
+ *  - stale    → served from cache, refreshed in the background;
+ *  - retained → refetched before use, but kept as an outage fallback: if the
+ *               refetch fails or no provider answers, the retained entry is
+ *               served flagged `stale` with a warning rather than nothing.
+ *
+ * Concurrent loads of one key are coalesced into a single fetch. A load that
+ * could not get an answer from any provider (`cacheable: false`) is never
+ * written, so an outage cannot overwrite good data or be cached as "no data".
  */
 
-import { getLogger } from "../logging/index.js";
+import { silentLogger } from "../logging/index.js";
 import type { Cache } from "../ports/cache.js";
 import type { Logger } from "../ports/logger.js";
-import { generateCacheKey } from "./key-generator.js";
-import { getTTL } from "./ttl-config.js";
-import type { CacheEntry, SwrOptions, CacheStats } from "../types/cache.js";
-import type { MarketDataResponse } from "../types/provider.js";
+import { generateCacheKey, CACHE_KEY_PREFIX } from "./key-generator.js";
+import { getTTL, type TtlOverrides } from "./ttl-config.js";
+import { decodeDates, encodeDates } from "./date-codec.js";
+import type {
+  CacheEntry,
+  CacheStats,
+  LoadResult,
+  SwrOptions,
+  TTLConfig,
+} from "../types/cache.js";
+import type {
+  MarketDataResponse,
+  ResponseMetadata,
+} from "../types/provider.js";
+
+export interface SwrCacheOptions {
+  logger?: Logger;
+  /** Per-operation TTL overrides applied on top of the defaults. */
+  ttl?: TtlOverrides;
+}
+
+const STALE_FALLBACK_WARNING =
+  "Refresh failed; served the last cached value";
 
 export class SwrCache {
-  private inFlightRequests = new Map<string, Promise<unknown>>();
+  private readonly inFlight = new Map<string, Promise<LoadResult<unknown>>>();
   private readonly cache: Cache;
   private readonly logger: Logger;
+  private readonly ttl: TtlOverrides | undefined;
 
-  // Metrics tracking
   private metrics = {
     hits: 0,
     misses: 0,
@@ -32,124 +57,103 @@ export class SwrCache {
     backgroundRefreshes: 0,
   };
 
-  constructor(cache: Cache, logger?: Logger) {
+  constructor(cache: Cache, options: SwrCacheOptions = {}) {
     this.cache = cache;
-    this.logger = logger ?? getLogger("swr-cache");
+    this.logger = options.logger ?? silentLogger;
+    this.ttl = options.ttl;
   }
 
   /**
-   * Get data with SWR strategy.
+   * Get data with the SWR strategy. `fetcher` produces the value on a miss;
+   * whatever it resolves to is cached.
    */
-  async get<T>(
+  get<T>(
     functionName: string,
     params: unknown[],
     fetcher: () => Promise<T>,
     options?: SwrOptions,
   ): Promise<MarketDataResponse<T>> {
+    return this.load(
+      functionName,
+      params,
+      async () => ({ data: await fetcher() }),
+      options,
+    );
+  }
+
+  /**
+   * `get` for loaders that know more than the value: which provider produced
+   * it, and whether it is an answer worth caching (see {@link LoadResult}).
+   */
+  async load<T>(
+    functionName: string,
+    params: unknown[],
+    loader: () => Promise<LoadResult<T>>,
+    options?: SwrOptions,
+  ): Promise<MarketDataResponse<T>> {
     const key = generateCacheKey(functionName, ...params);
-    const { staleAfter, maxAge } = this.resolveTTL(functionName, options);
+    const ttl = this.resolveTTL(functionName, options);
+    const startedAt = Date.now();
 
-    const startTime = Date.now();
+    const cached = await this.read<T>(key);
 
-    // Force refresh requested
-    if (options?.forceRefresh) {
-      const data = await this.fetchAndCache(key, fetcher, staleAfter, maxAge);
-      return {
-        data,
-        metadata: {
-          source: "provider",
-          provider: "aggregator",
-          cached: false,
-          stale: false,
-          retrievedAt: new Date(),
-          latencyMs: Date.now() - startTime,
-        },
-      };
-    }
-
-    const cached = await this.getCached<T>(key);
-
-    if (cached) {
+    if (cached && !options?.forceRefresh) {
       const now = Date.now();
 
-      // Fresh data - return immediately
       if (now < cached.staleAt) {
         this.metrics.hits++;
         this.logger.debug(`Cache hit (fresh): ${key}`);
-        return {
-          data: cached.data,
-          metadata: {
-            source: "cache",
-            provider: "cache",
-            cached: true,
-            stale: false,
-            retrievedAt: new Date(cached.fetchedAt),
-            latencyMs: Date.now() - startTime,
-          },
-        };
+        return fromCache(cached, startedAt, false);
       }
 
-      // Stale but not expired - return stale + background refresh
       if (now < cached.expiresAt) {
         this.metrics.hits++;
         this.metrics.staleServes++;
         this.logger.debug(`Cache hit (stale, refreshing): ${key}`);
-        this.backgroundRefresh(key, fetcher, staleAfter, maxAge);
-        return {
-          data: cached.data,
-          metadata: {
-            source: "cache",
-            provider: "cache",
-            cached: true,
-            stale: true,
-            retrievedAt: new Date(cached.fetchedAt),
-            latencyMs: Date.now() - startTime,
-          },
-        };
+        this.refreshInBackground(key, loader, ttl);
+        return fromCache(cached, startedAt, true);
       }
     }
 
-    // Cache miss or expired - fetch fresh
+    // Miss, expired, or forced: fetch now. `cached` (if any) is the fallback.
     this.metrics.misses++;
+    let loaded: LoadResult<T>;
     try {
-      const data = await this.fetchAndCache(key, fetcher, staleAfter, maxAge);
-      return {
-        data,
-        metadata: {
-          source: "provider",
-          provider: "aggregator",
-          cached: false,
-          stale: false,
-          retrievedAt: new Date(),
-          latencyMs: Date.now() - startTime,
-        },
-      };
+      loaded = await this.refresh(key, loader, ttl);
     } catch (error) {
-      // Graceful degradation: return stale cache on error
-      if (cached) {
-        this.logger.warn(`Fetch failed, returning stale cache: ${key}`, {
-          error,
-        });
-        return {
-          data: cached.data,
-          metadata: {
-            source: "cache",
-            provider: "cache",
-            cached: true,
-            stale: true,
-            retrievedAt: new Date(cached.fetchedAt),
-            latencyMs: Date.now() - startTime,
-            warnings: ["Fetch failed, returned stale data from cache"],
-          },
-        };
-      }
-      throw error;
+      if (!cached) throw error;
+      this.logger.warn(`Fetch failed, returning stale cache: ${key}`, {
+        error,
+      });
+      return fromCache(cached, startedAt, true, [STALE_FALLBACK_WARNING]);
     }
+
+    if (loaded.cacheable === false && cached) {
+      this.logger.warn(`No provider answered, returning stale cache: ${key}`);
+      return fromCache(cached, startedAt, true, [
+        ...(loaded.warnings ?? []),
+        STALE_FALLBACK_WARNING,
+      ]);
+    }
+
+    return {
+      data: loaded.data,
+      metadata: {
+        source: "provider",
+        provider: "aggregator",
+        ...(loaded.provider && { servedBy: loaded.provider }),
+        cached: false,
+        stale: false,
+        retrievedAt: new Date(),
+        latencyMs: Date.now() - startedAt,
+        ...(loaded.warnings?.length && { warnings: loaded.warnings }),
+      },
+    };
   }
 
   /** Invalidate cache entries matching a pattern. */
   async invalidate(pattern: string): Promise<void> {
-    await this.cache.deletePattern(`provider-aggregator:${pattern}*`);
+    await this.cache.deletePattern(`${CACHE_KEY_PREFIX}:${pattern}*`);
     this.logger.info(`Cache invalidated: ${pattern}`);
   }
 
@@ -158,24 +162,25 @@ export class SwrCache {
     await this.invalidate(`*:${symbol.toUpperCase()}*`);
   }
 
+  /**
+   * Resolve once every in-flight load — including background refreshes — has
+   * settled and written its result. Call before closing the cache backend.
+   */
+  async drain(): Promise<void> {
+    while (this.inFlight.size > 0) {
+      await Promise.allSettled([...this.inFlight.values()]);
+    }
+  }
+
   /** Get cache statistics. */
   async getStats(): Promise<CacheStats> {
-    const totalRequests = this.metrics.hits + this.metrics.misses;
-
-    if (totalRequests === 0) {
-      return {
-        hitRate: 0,
-        missRate: 0,
-        staleServes: 0,
-        backgroundRefreshes: 0,
-      };
-    }
-
+    const { hits, misses, staleServes, backgroundRefreshes } = this.metrics;
+    const total = hits + misses;
     return {
-      hitRate: this.metrics.hits / totalRequests,
-      missRate: this.metrics.misses / totalRequests,
-      staleServes: this.metrics.staleServes,
-      backgroundRefreshes: this.metrics.backgroundRefreshes,
+      hitRate: total === 0 ? 0 : hits / total,
+      missRate: total === 0 ? 0 : misses / total,
+      staleServes,
+      backgroundRefreshes,
     };
   }
 
@@ -189,75 +194,111 @@ export class SwrCache {
     };
   }
 
-  private async getCached<T>(key: string): Promise<CacheEntry<T> | null> {
+  /** Read an entry; a failing backend is treated as a miss. */
+  private async read<T>(key: string): Promise<CacheEntry<T> | null> {
     try {
-      return await this.cache.get<CacheEntry<T>>(key);
-    } catch {
+      const entry = await this.cache.get<CacheEntry<unknown>>(key);
+      if (!entry) return null;
+      return { ...entry, data: decodeDates(entry.data) as T };
+    } catch (error) {
+      this.logger.warn(`Cache read failed: ${key}`, { error });
       return null;
     }
   }
 
-  private async fetchAndCache<T>(
+  /** Write an entry; a failing backend must not fail the request. */
+  private async write<T>(
     key: string,
-    fetcher: () => Promise<T>,
-    staleAfter: number,
-    maxAge: number,
-  ): Promise<T> {
-    // Deduplicate concurrent requests for same key
-    const inFlight = this.inFlightRequests.get(key);
-    if (inFlight) {
+    loaded: LoadResult<T>,
+    ttl: TTLConfig,
+  ): Promise<void> {
+    const now = Date.now();
+    const entry: CacheEntry<unknown> = {
+      data: encodeDates(loaded.data),
+      fetchedAt: now,
+      staleAt: now + ttl.staleAfter * 1000,
+      expiresAt: now + ttl.maxAge * 1000,
+      ...(loaded.provider && { provider: loaded.provider }),
+    };
+    const retention = ttl.maxAge + (ttl.staleIfError ?? ttl.maxAge);
+    try {
+      await this.cache.set(key, entry, retention);
+      this.logger.debug(
+        `Cache set: ${key} (stale: ${ttl.staleAfter}s, max: ${ttl.maxAge}s)`,
+      );
+    } catch (error) {
+      this.logger.warn(`Cache write failed: ${key}`, { error });
+    }
+  }
+
+  /**
+   * Load and cache, coalescing concurrent loads of the same key. A forced
+   * refresh joins a refresh already in flight rather than starting another.
+   */
+  private refresh<T>(
+    key: string,
+    loader: () => Promise<LoadResult<T>>,
+    ttl: TTLConfig,
+  ): Promise<LoadResult<T>> {
+    const pending = this.inFlight.get(key);
+    if (pending) {
       this.logger.debug(`Request coalesced: ${key}`);
-      return inFlight as Promise<T>;
+      return pending as Promise<LoadResult<T>>;
     }
 
     const promise = (async () => {
       try {
-        const data = await fetcher();
-        const now = Date.now();
-
-        const entry: CacheEntry<T> = {
-          data,
-          fetchedAt: now,
-          staleAt: now + staleAfter * 1000,
-          expiresAt: now + maxAge * 1000,
-        };
-
-        await this.cache.set(key, entry, maxAge);
-        this.logger.debug(
-          `Cache set: ${key} (stale: ${staleAfter}s, max: ${maxAge}s)`,
-        );
-
-        return data;
+        const loaded = await loader();
+        if (loaded.cacheable !== false) {
+          await this.write(key, loaded, ttl);
+        }
+        return loaded;
       } finally {
-        this.inFlightRequests.delete(key);
+        this.inFlight.delete(key);
       }
     })();
 
-    this.inFlightRequests.set(key, promise);
+    this.inFlight.set(key, promise);
     return promise;
   }
 
-  private backgroundRefresh<T>(
+  private refreshInBackground<T>(
     key: string,
-    fetcher: () => Promise<T>,
-    staleAfter: number,
-    maxAge: number,
+    loader: () => Promise<LoadResult<T>>,
+    ttl: TTLConfig,
   ): void {
     this.metrics.backgroundRefreshes++;
-    // Don't await - fire and forget
-    this.fetchAndCache(key, fetcher, staleAfter, maxAge).catch((error) => {
+    // Not awaited: the caller already has the stale value.
+    this.refresh(key, loader, ttl).catch((error) => {
       this.logger.warn(`Background refresh failed: ${key}`, { error });
     });
   }
 
-  private resolveTTL(
-    functionName: string,
-    options?: SwrOptions,
-  ): { staleAfter: number; maxAge: number } {
-    const defaults = getTTL(functionName);
+  private resolveTTL(functionName: string, options?: SwrOptions): TTLConfig {
+    const defaults = getTTL(functionName, this.ttl);
     return {
+      ...defaults,
       staleAfter: options?.staleAfter ?? defaults.staleAfter,
       maxAge: options?.maxAge ?? defaults.maxAge,
     };
   }
+}
+
+function fromCache<T>(
+  entry: CacheEntry<T>,
+  startedAt: number,
+  stale: boolean,
+  warnings?: string[],
+): MarketDataResponse<T> {
+  const metadata: ResponseMetadata = {
+    source: "cache",
+    provider: "cache",
+    ...(entry.provider && { servedBy: entry.provider }),
+    cached: true,
+    stale,
+    retrievedAt: new Date(entry.fetchedAt),
+    latencyMs: Date.now() - startedAt,
+    ...(warnings?.length && { warnings }),
+  };
+  return { data: entry.data, metadata };
 }

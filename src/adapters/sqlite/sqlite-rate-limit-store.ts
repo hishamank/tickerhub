@@ -6,7 +6,7 @@
  * DB file. Synchronous, matching the port and the better-sqlite3 driver.
  */
 
-import type { Database } from "better-sqlite3";
+import type { Database, Statement } from "better-sqlite3";
 import type {
   RateLimitStore,
   RateLimitWindow,
@@ -21,8 +21,24 @@ interface UsageRow {
 }
 
 export class SqliteRateLimitStore implements RateLimitStore {
-  constructor(private readonly db: Database) {
-    ensureSchema(this.db);
+  private readonly selectStmt: Statement<[string, string, string], UsageRow>;
+  private readonly upsertStmt: Statement<
+    [string, string, string, number, number, number]
+  >;
+  private readonly resetStmt: Statement<[]>;
+
+  constructor(db: Database) {
+    ensureSchema(db);
+    this.selectStmt = db.prepare(
+      `SELECT used, limit_value, window_start FROM rate_limit_usage
+       WHERE key_hash = ? AND provider = ? AND window_type = ?`,
+    );
+    this.upsertStmt = db.prepare(
+      `INSERT OR REPLACE INTO rate_limit_usage
+       (key_hash, provider, window_type, window_start, used, limit_value)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    this.resetStmt = db.prepare("DELETE FROM rate_limit_usage");
   }
 
   get(
@@ -30,13 +46,7 @@ export class SqliteRateLimitStore implements RateLimitStore {
     provider: string,
     window: RateLimitWindow,
   ): RateLimitWindowState | null {
-    const row = this.db
-      .prepare(
-        `SELECT used, limit_value, window_start FROM rate_limit_usage
-         WHERE key_hash = ? AND provider = ? AND window_type = ?`,
-      )
-      .get(keyHash, provider, window) as UsageRow | undefined;
-
+    const row = this.selectStmt.get(keyHash, provider, window);
     if (!row) return null;
     return {
       used: row.used,
@@ -51,16 +61,17 @@ export class SqliteRateLimitStore implements RateLimitStore {
     window: RateLimitWindow,
     state: RateLimitWindowState,
   ): void {
-    this.db
-      .prepare(
-        `INSERT OR REPLACE INTO rate_limit_usage
-         (key_hash, provider, window_type, window_start, used, limit_value)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(keyHash, provider, window, state.windowStart, state.used, state.limit);
+    this.upsertStmt.run(
+      keyHash,
+      provider,
+      window,
+      state.windowStart,
+      state.used,
+      state.limit,
+    );
   }
 
   reset(): void {
-    this.db.prepare("DELETE FROM rate_limit_usage").run();
+    this.resetStmt.run();
   }
 }

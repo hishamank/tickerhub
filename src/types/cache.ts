@@ -9,9 +9,14 @@
  */
 export interface CacheEntry<T> {
   data: T;
+  /** Epoch ms the data was fetched. */
   fetchedAt: number;
+  /** Epoch ms after which the entry must be refetched before use. */
   expiresAt: number;
+  /** Epoch ms after which the entry is served while refreshing. */
   staleAt: number;
+  /** Provider that produced the data, when known. */
+  provider?: string;
 }
 
 /**
@@ -34,6 +39,12 @@ export interface TTLConfig {
   staleAfter: number;
   /** Seconds before data expires completely */
   maxAge: number;
+  /**
+   * Seconds an expired entry is retained purely as an outage fallback: it is
+   * served (flagged stale, with a warning) only when a refetch cannot get an
+   * answer from any provider. Default: `maxAge`.
+   */
+  staleIfError?: number;
 }
 
 /**
@@ -44,4 +55,22 @@ export interface CacheStats {
   missRate: number;
   staleServes: number;
   backgroundRefreshes: number;
+}
+
+/**
+ * What a cache loader produces: the data plus what the cache needs to know
+ * about where it came from.
+ */
+export interface LoadResult<T> {
+  data: T;
+  /** Provider that produced the data, if any. */
+  provider?: string | null;
+  /**
+   * False when `data` is a placeholder for "no provider could answer" rather
+   * than an answer. Such a result is never written to the cache, and never
+   * replaces a usable cached entry. Default: true.
+   */
+  cacheable?: boolean;
+  /** Notes surfaced to the caller in `metadata.warnings`. */
+  warnings?: string[];
 }

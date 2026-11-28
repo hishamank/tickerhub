@@ -2,10 +2,11 @@ import { describe, it, expect } from "vitest";
 import { HealthMetricsQuery } from "./health-metrics-query.js";
 import { HealthMonitor } from "./health-monitor.js";
 import { RateLimitTracker } from "../rate-limiting/tracker.js";
+import { InMemoryRateLimitStore } from "../adapters/rate-limit/in-memory-rate-limit-store.js";
 
 function build() {
   const hm = new HealthMonitor();
-  const tracker = new RateLimitTracker();
+  const tracker = new RateLimitTracker(new InMemoryRateLimitStore());
   return { hm, tracker, query: new HealthMetricsQuery(hm, tracker) };
 }
 

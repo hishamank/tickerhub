@@ -1,208 +1,229 @@
 /**
  * Provider Registry
  *
- * Merges built-in provider defaults with ConfigStore-supplied overrides so that
- * keyless providers (e.g. yahoo-finance) remain available even when the store
- * is sparse or empty.
+ * The routing table: which providers serve a data type, and in what order.
  *
- * Resolution order:
- *  1. Load all override rows from the ConfigStore (enabled and disabled)
- *  2. Start from built-in defaults (BUILTIN_PROVIDERS)
- *  3. Override rows replace built-in metadata by provider name
- *  4. Providers only in the store (not built-in) are included as-is
- *  5. Built-in providers with no override stay enabled with default metadata
+ * It is built from two inputs:
+ *  - provider definitions (built-in catalog + custom) — what exists and how it
+ *    is routed by default;
+ *  - ConfigStore override rows — operator changes layered on top (disable a
+ *    provider, change its limits, re-rank it).
  *
- * Refactored from the source module-singleton into an injectable class so the
- * persistence backend (ConfigStore) and logger are dependencies, not globals.
+ * A definition with no override row keeps its defaults, so keyless providers
+ * stay available even when the store is empty. An override row for a name with
+ * no definition is ignored: there is nothing to instantiate.
+ *
+ * Ordering is per data type. A provider's rank is its explicit ConfigStore
+ * `priority` if it has an override row, otherwise its position in the default
+ * order for that data type. Lower ranks go first; ties fall back to the
+ * default order, then to the reliability score.
  */
 
 import type { ConfigStore } from "../ports/config-store.js";
 import type { Logger } from "../ports/logger.js";
-import { getLogger } from "../logging/index.js";
-import type { DataType } from "../types/provider.js";
+import { silentLogger } from "../logging/index.js";
+import type { DataType, RateLimits } from "../types/provider.js";
 import {
-  BUILTIN_PROVIDERS,
-  DEFAULT_PROVIDER_PRIORITIES,
-} from "./default-priorities.js";
+  normalizeProviderName,
+  type ProviderDefinition,
+} from "../providers/provider-definition.js";
+import { DEFAULT_PROVIDER_PRIORITIES } from "./default-priorities.js";
 
-const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const DEFAULT_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_PROVIDER_TYPE = "market_data";
 
 export interface ProviderMetadata {
   name: string;
   providerType: string;
   requiresKey: boolean;
-  rateLimitPerMinute: number | null;
-  rateLimitPerHour: number | null;
-  rateLimitPerDay: number | null;
-  rateLimitPerMonth: number | null;
+  rateLimits: RateLimits;
   reliabilityScore: number;
   enabled: boolean;
   paidTier: boolean;
-  supportedDataTypes: string[];
-  priority: number;
+  supportedDataTypes: readonly string[];
+  /**
+   * Explicit rank from a ConfigStore override, or null to use the provider's
+   * position in the default order for each data type.
+   */
+  priority: number | null;
 }
 
-interface CacheEntry {
+export interface ProviderRegistryOptions {
+  configStore: ConfigStore;
+  /** Every provider that can be instantiated (built-in + custom). */
+  definitions: readonly ProviderDefinition[];
+  logger?: Logger;
+  /** Default provider order per data type. */
+  priorities?: Readonly<Record<DataType, readonly string[]>>;
+  /** How long a loaded snapshot is reused before the store is re-read. */
+  ttlMs?: number;
+}
+
+interface Snapshot {
   providers: Map<string, ProviderMetadata>;
-  fetchedAt: number;
+  loadedAt: number;
 }
 
-/**
- * Find the lowest (best) priority index for a provider across all data types.
- * Falls back to 99 if the provider isn't in any default priority list.
- */
-function findLowestPriority(providerName: string): number {
-  let best = 99;
-  for (const providers of Object.values(DEFAULT_PROVIDER_PRIORITIES)) {
-    const idx = providers.indexOf(providerName);
-    if (idx !== -1 && idx < best) best = idx;
-  }
-  return best;
-}
-
-function buildBuiltinDefaults(): Map<string, ProviderMetadata> {
-  const providers = new Map<string, ProviderMetadata>();
-  for (const builtin of BUILTIN_PROVIDERS) {
-    providers.set(builtin.name, {
-      name: builtin.name,
-      providerType: builtin.providerType,
-      requiresKey: builtin.requiresKey,
-      rateLimitPerMinute: builtin.rateLimitPerMinute,
-      rateLimitPerHour: builtin.rateLimitPerHour,
-      rateLimitPerDay: builtin.rateLimitPerDay,
-      rateLimitPerMonth: builtin.rateLimitPerMonth,
-      reliabilityScore: builtin.reliabilityScore,
-      enabled: true,
-      paidTier: builtin.paidTier,
-      supportedDataTypes: builtin.supportedDataTypes,
-      priority: findLowestPriority(builtin.name),
-    });
-  }
-  return providers;
+function fromDefinition(definition: ProviderDefinition): ProviderMetadata {
+  return {
+    name: definition.name,
+    providerType: DEFAULT_PROVIDER_TYPE,
+    requiresKey: definition.requiresKey,
+    rateLimits: definition.rateLimits,
+    reliabilityScore: definition.reliabilityScore,
+    enabled: true,
+    paidTier: definition.paidTier ?? false,
+    supportedDataTypes: definition.capabilities,
+    priority: null,
+  };
 }
 
 export class ProviderRegistry {
-  private cache: CacheEntry | null = null;
+  private readonly configStore: ConfigStore;
+  private readonly definitions: Map<string, ProviderDefinition>;
+  private readonly priorities: Readonly<Record<DataType, readonly string[]>>;
   private readonly logger: Logger;
+  private readonly ttlMs: number;
 
-  constructor(
-    private readonly configStore: ConfigStore,
-    logger?: Logger,
-  ) {
-    this.logger = logger ?? getLogger("provider-registry");
+  private snapshot: Snapshot | null = null;
+  private loading: Promise<Snapshot> | null = null;
+  /** Override names already reported as lacking a definition. */
+  private readonly reportedOrphans = new Set<string>();
+
+  constructor(options: ProviderRegistryOptions) {
+    this.configStore = options.configStore;
+    this.definitions = new Map(
+      options.definitions.map((d) => [normalizeProviderName(d.name), d]),
+    );
+    this.priorities = options.priorities ?? DEFAULT_PROVIDER_PRIORITIES;
+    this.logger = options.logger ?? silentLogger;
+    this.ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
   }
 
-  private async fetchAndMerge(): Promise<Map<string, ProviderMetadata>> {
-    const providers = buildBuiltinDefaults();
-    const rows = await this.configStore.getAllConfigs();
+  /**
+   * Ensure a fresh snapshot is loaded. Cheap when the current one is within
+   * its TTL; concurrent callers share one store read. If a refresh fails, the
+   * previous snapshot keeps serving; the first load has nothing to fall back on
+   * and rejects.
+   */
+  async load(): Promise<ReadonlyMap<string, ProviderMetadata>> {
+    if (this.snapshot && Date.now() - this.snapshot.loadedAt < this.ttlMs) {
+      return this.snapshot.providers;
+    }
+    this.loading ??= this.readSnapshot().finally(() => {
+      this.loading = null;
+    });
+    try {
+      this.snapshot = await this.loading;
+    } catch (error) {
+      if (!this.snapshot) throw error;
+      this.logger.warn(
+        "Failed to refresh provider registry, using the previous snapshot",
+        { error },
+      );
+    }
+    return this.snapshot.providers;
+  }
+
+  /** Discard the snapshot and re-read the store now. */
+  async refresh(): Promise<void> {
+    this.snapshot = null;
+    await this.load();
+  }
+
+  /**
+   * Enabled providers serving `dataType`, best first. Reads the loaded
+   * snapshot: returns `[]` until `load()` has resolved once.
+   */
+  getProvidersForDataType(dataType: DataType): ProviderMetadata[] {
+    if (!this.snapshot) {
+      this.logger.warn("Provider registry not loaded, call load() first");
+      return [];
+    }
+    const defaultOrder = this.priorities[dataType] ?? [];
+    const defaultIndex = (name: string): number => {
+      const index = defaultOrder.indexOf(name);
+      return index === -1 ? Number.POSITIVE_INFINITY : index;
+    };
+
+    return [...this.snapshot.providers.values()]
+      .filter((p) => p.enabled && p.supportedDataTypes.includes(dataType))
+      .sort((a, b) => {
+        const aDefault = defaultIndex(a.name);
+        const bDefault = defaultIndex(b.name);
+        const byRank = (a.priority ?? aDefault) - (b.priority ?? bDefault);
+        // `Infinity - Infinity` is NaN: two unranked providers are a tie.
+        if (byRank < 0 || byRank > 0) return byRank;
+        if (aDefault !== bDefault) return aDefault < bDefault ? -1 : 1;
+        if (a.reliabilityScore !== b.reliabilityScore) {
+          return b.reliabilityScore - a.reliabilityScore;
+        }
+        return a.name.localeCompare(b.name);
+      });
+  }
+
+  getProviderByName(name: string): ProviderMetadata | undefined {
+    return this.snapshot?.providers.get(normalizeProviderName(name));
+  }
+
+  /** The definition used to instantiate a provider, if one is registered. */
+  getDefinition(name: string): ProviderDefinition | undefined {
+    return this.definitions.get(normalizeProviderName(name));
+  }
+
+  isProviderEnabled(name: string): boolean {
+    return this.getProviderByName(name)?.enabled ?? false;
+  }
+
+  async getEnabledProviders(): Promise<string[]> {
+    const providers = await this.load();
+    return [...providers.values()].filter((p) => p.enabled).map((p) => p.name);
+  }
+
+  private async readSnapshot(): Promise<Snapshot> {
+    const providers = new Map<string, ProviderMetadata>();
+    for (const [name, definition] of this.definitions) {
+      providers.set(name, fromDefinition(definition));
+    }
 
     let overrides = 0;
-    let storeOnly = 0;
-
-    for (const row of rows) {
-      const metadata: ProviderMetadata = {
-        name: row.name,
+    for (const row of await this.configStore.getAllConfigs()) {
+      const name = normalizeProviderName(row.name);
+      if (!this.definitions.has(name)) {
+        this.reportOrphan(name);
+        continue;
+      }
+      overrides++;
+      providers.set(name, {
+        name,
         providerType: row.providerType,
         requiresKey: row.requiresKey,
-        rateLimitPerMinute: row.rateLimitPerMinute,
-        rateLimitPerHour: row.rateLimitPerHour,
-        rateLimitPerDay: row.rateLimitPerDay,
-        rateLimitPerMonth: row.rateLimitPerMonth,
+        rateLimits: {
+          perMinute: row.rateLimitPerMinute,
+          perHour: row.rateLimitPerHour,
+          perDay: row.rateLimitPerDay,
+          perMonth: row.rateLimitPerMonth,
+        },
         reliabilityScore: row.reliabilityScore,
         enabled: row.enabled,
         paidTier: row.paidTier,
         supportedDataTypes: row.supportedDataTypes,
         priority: row.priority,
-      };
-      if (providers.has(row.name)) overrides++;
-      else storeOnly++;
-      providers.set(row.name, metadata);
+      });
     }
 
-    const builtinOnly = providers.size - overrides - storeOnly;
     this.logger.info(
-      `Provider registry loaded: ${providers.size} total ` +
-        `(${overrides} overrides, ${builtinOnly} built-in defaults, ${storeOnly} store-only)`,
+      `Provider registry loaded: ${providers.size} providers (${overrides} overridden)`,
     );
-    return providers;
+    return { providers, loadedAt: Date.now() };
   }
 
-  /** Load (or return cached) registry, refreshing after the TTL. */
-  async load(): Promise<Map<string, ProviderMetadata>> {
-    const now = Date.now();
-    if (this.cache && now - this.cache.fetchedAt < CACHE_TTL_MS) {
-      return this.cache.providers;
-    }
-    try {
-      const providers = await this.fetchAndMerge();
-      this.cache = { providers, fetchedAt: now };
-    } catch (error) {
-      if (this.cache) {
-        this.logger.warn(
-          "Failed to refresh provider registry, using stale cache",
-          { error },
-        );
-        return this.cache.providers;
-      }
-      throw error;
-    }
-    return this.cache.providers;
-  }
-
-  async refresh(): Promise<void> {
-    this.cache = null;
-    await this.load();
-  }
-
-  getProvidersForDataType(dataType: DataType): ProviderMetadata[] {
-    const registry = this.cache?.providers;
-    if (!registry) {
-      this.logger.warn("Provider registry not loaded, call load() first");
-      return [];
-    }
-
-    const providersForType: ProviderMetadata[] = [];
-    for (const provider of registry.values()) {
-      if (provider.supportedDataTypes.includes(dataType) && provider.enabled) {
-        providersForType.push(provider);
-      }
-    }
-
-    const defaultOrder = DEFAULT_PROVIDER_PRIORITIES[dataType] ?? [];
-    providersForType.sort((a, b) => {
-      const aDefault = defaultOrder.indexOf(a.name);
-      const bDefault = defaultOrder.indexOf(b.name);
-      const aInDefaults = aDefault !== -1;
-      const bInDefaults = bDefault !== -1;
-      if (a.priority !== b.priority) return a.priority - b.priority;
-      if (aInDefaults && bInDefaults) return aDefault - bDefault;
-      if (aInDefaults !== bInDefaults) return aInDefaults ? -1 : 1;
-      return b.reliabilityScore - a.reliabilityScore;
-    });
-
-    return providersForType;
-  }
-
-  getProviderByName(name: string): ProviderMetadata | undefined {
-    return this.cache?.providers.get(name);
-  }
-
-  isProviderEnabled(providerName: string): boolean {
-    return this.cache?.providers.get(providerName)?.enabled ?? false;
-  }
-
-  async getEnabledProviders(): Promise<string[]> {
-    await this.load();
-    if (!this.cache?.providers) return [];
-    const enabled: string[] = [];
-    for (const [, provider] of this.cache.providers) {
-      if (provider.enabled) enabled.push(provider.name);
-    }
-    return enabled;
-  }
-
-  /** Clear the in-memory cache (test helper). */
-  clearCache(): void {
-    this.cache = null;
+  private reportOrphan(name: string): void {
+    if (this.reportedOrphans.has(name)) return;
+    this.reportedOrphans.add(name);
+    this.logger.warn(
+      `Ignoring config for unknown provider "${name}": no provider definition ` +
+        "is registered under that name",
+    );
   }
 }

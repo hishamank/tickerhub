@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { AlphaVantageProvider } from "../alpha-vantage.js";
+import { AlphaVantageProvider, alphaVantageDefinition } from "../alpha-vantage.js";
 
 const creds = { api_key: "test-key" };
 
@@ -22,9 +22,9 @@ describe("AlphaVantageProvider", () => {
   it("exposes correct metadata", () => {
     const p = new AlphaVantageProvider(creds);
     expect(p.name).toBe("alpha-vantage");
-    expect(p.supportedDataTypes).toContain("prices");
-    expect(p.supportedDataTypes).toContain("technicals");
-    expect(p.supportedDataTypes).toContain("forex_rate");
+    expect(alphaVantageDefinition.capabilities).toContain("prices");
+    expect(alphaVantageDefinition.capabilities).toContain("technicals");
+    expect(alphaVantageDefinition.capabilities).toContain("forex_rate");
   });
 
   it("fetches and maps a Global Quote", async () => {

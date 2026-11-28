@@ -1,14 +1,16 @@
 import { Decimal } from "decimal.js";
 import { ConfigurationError } from "../errors/index.js";
-import { getLogger } from "../logging/index.js";
 import { BaseProvider } from "./base-provider.js";
 import type {
-  DataType,
+  ProviderContext,
+  ProviderDefinition,
+} from "./provider-definition.js";
+import type { ProviderCredentials } from "../ports/credential-provider.js";
+import type {
   HistoricalPrice,
   OptionChain,
   OptionContract,
   QuoteData,
-  RateLimitConfig,
 } from "../types/index.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import {
@@ -32,23 +34,18 @@ import {
   toTradierTradeDate,
 } from "./tradier-utils.js";
 
-const logger = getLogger(
-  "tradier",
-  "packages/provider-aggregator/src/providers/tradier.ts",
-);
 
 export class TradierProvider extends BaseProvider {
   readonly name = "tradier";
-  readonly supportedDataTypes: DataType[] = ["prices", "options"];
-  readonly rateLimit: RateLimitConfig = {
-    monthlyLimit: 5000,
-  };
 
   private readonly apiKey: string;
   private readonly baseUrl = "https://sandbox.tradier.com/v1";
 
-  constructor(credentials: Record<string, string> | null) {
-    super();
+  constructor(
+    credentials: ProviderCredentials | null,
+    context?: Partial<ProviderContext>,
+  ) {
+    super(context);
     const apiKey = credentials?.api_key;
     if (!apiKey) {
       throw new ConfigurationError("Tradier API key is required");
@@ -187,7 +184,7 @@ export class TradierProvider extends BaseProvider {
     }
 
     try {
-      const response = await fetch(url, {
+      const response = await this.http.fetch(url, {
         headers: {
           Authorization: `Bearer ${this.apiKey}`,
           Accept: "application/json",
@@ -200,7 +197,7 @@ export class TradierProvider extends BaseProvider {
 
       return await response.json() as T;
     } catch (error) {
-      logger.error("Tradier request failed", {
+      this.logger.error("Tradier request failed", {
         context,
         error: error instanceof Error ? error.message : String(error),
       });
@@ -296,3 +293,16 @@ export class TradierProvider extends BaseProvider {
     };
   }
 }
+
+/** 120 requests/minute. Routed for options only; its quote endpoint is unrouted. */
+export const tradierDefinition: ProviderDefinition = {
+  name: "tradier",
+  requiresKey: true,
+  credentialEnv: { apiKey: "TRADIER_API_KEY" },
+  rateLimits: { perMinute: 120 },
+  reliabilityScore: 3.5,
+  capabilities: [
+    "options",
+  ],
+  create: (credentials, context) => new TradierProvider(credentials, context),
+};

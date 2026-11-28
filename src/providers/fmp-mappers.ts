@@ -5,7 +5,7 @@
  * gracefully (empty result) rather than throwing, so callers can fall back.
  */
 
-import { getLogger } from "../logging/index.js";
+import type { Logger } from "../ports/logger.js";
 import type {
   QuoteData,
   DividendData,
@@ -32,8 +32,6 @@ function clean<T extends Record<string, unknown>>(obj: T): T {
   return obj;
 }
 
-const logger = getLogger("fmp", "provider-aggregator/providers");
-
 /**
  * Inspect a non-2xx FMP response. Throws for 429/401/unexpected statuses;
  * returns `true` for 403 (caller should degrade to an empty result). Returns
@@ -43,6 +41,7 @@ export function fmpForbiddenOrThrow(
   response: Response,
   label: string,
   symbol: string,
+  logger: Logger,
 ): boolean {
   if (response.ok) return false;
 
@@ -63,7 +62,7 @@ export function fmpForbiddenOrThrow(
   }
   if (response.status === 403) {
     logger.warn(
-      `[fmp] 403 Forbidden for ${label} (paid plan may be required) for ${symbol}`,
+      `403 Forbidden for ${label} (paid plan may be required) for ${symbol}`,
     );
     return true;
   }

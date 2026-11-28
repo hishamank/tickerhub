@@ -1,15 +1,27 @@
 /**
  * Provider Aggregator Service
  *
- * Main service with SWR-cached methods for fetching market data. All methods
- * use SWR caching with auto-generated cache keys. The aggregator and SWR cache
- * are injected (see `createAggregator`).
+ * The public facade: one SWR-cached method per data type. Each method names
+ * its cache key and delegates to the aggregator; `cachedQuery` applies the
+ * operation's TTL policy and carries provenance into the response metadata.
+ * The aggregator and SWR cache are injected (see `createAggregator`).
  */
 
 import type { SwrCache } from "../cache/swr-cache.js";
 import type { SmartAggregator } from "../aggregator/smart-aggregator.js";
+import type { ProviderHealthSummary } from "../aggregator/provider-executor.js";
+import { SYSTEM_USER } from "../types/provider.js";
+import { mapWithConcurrency } from "../utils/concurrency.js";
+import {
+  cachedQuery,
+  isoDay,
+  type CachedQueryOptions,
+} from "./cached-query.js";
 import { CryptoService } from "./crypto.service.js";
 import { ForexService } from "./forex.service.js";
+
+/** Quotes fetched in parallel by `getBatchQuotes`. */
+const BATCH_CONCURRENCY = 10;
 import type {
   QuoteData,
   DividendData,
@@ -46,10 +58,11 @@ export class ProviderAggregatorService {
   /** Get quote for a symbol (SWR-cached). */
   async getQuote(
     symbol: string,
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<QuoteData | null>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getQuote",
       [symbol.toUpperCase()],
       () => this.aggregator.fetchQuote(symbol, userId),
@@ -60,22 +73,20 @@ export class ProviderAggregatorService {
   /** Get quotes for multiple symbols (SWR-cached per symbol). */
   async getBatchQuotes(
     symbols: string[],
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<Map<string, MarketDataResponse<QuoteData>>> {
     const results = new Map<string, MarketDataResponse<QuoteData>>();
 
-    await Promise.all(
-      symbols.map(async (symbol) => {
-        const response = await this.getQuote(symbol, userId, options);
-        if (response.data) {
-          results.set(
-            symbol.toUpperCase(),
-            response as MarketDataResponse<QuoteData>,
-          );
-        }
-      }),
-    );
+    await mapWithConcurrency(symbols, BATCH_CONCURRENCY, async (symbol) => {
+      const response = await this.getQuote(symbol, userId, options);
+      if (response.data) {
+        results.set(
+          symbol.toUpperCase(),
+          response as MarketDataResponse<QuoteData>,
+        );
+      }
+    });
 
     return results;
   }
@@ -83,26 +94,28 @@ export class ProviderAggregatorService {
   /** Get dividends for a symbol (SWR-cached). */
   async getDividends(
     symbol: string,
-    userId: string = "system",
-    options?: { limit?: number; forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions & { limit?: number },
   ): Promise<MarketDataResponse<DividendData[]>> {
-    const { limit = 20, forceRefresh } = options || {};
+    const limit = options?.limit ?? 20;
 
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getDividends",
       [symbol.toUpperCase(), { limit }],
       () => this.aggregator.fetchDividends(symbol, userId, limit),
-      forceRefresh !== undefined ? { forceRefresh } : undefined,
+      options,
     );
   }
 
   /** Get earnings for a symbol (SWR-cached). */
   async getEarnings(
     symbol: string,
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<EarningsData[]>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getEarnings",
       [symbol.toUpperCase()],
       () => this.aggregator.fetchEarnings(symbol, userId),
@@ -113,10 +126,11 @@ export class ProviderAggregatorService {
   /** Get analyst ratings for a symbol (SWR-cached). */
   async getRatings(
     symbol: string,
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<RatingData | null>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getRatings",
       [symbol.toUpperCase()],
       () => this.aggregator.fetchRatings(symbol, userId),
@@ -127,10 +141,11 @@ export class ProviderAggregatorService {
   /** Get corporate events for a symbol (SWR-cached). */
   async getEvents(
     symbol: string,
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<EventData[]>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getEvents",
       [symbol.toUpperCase()],
       () => this.aggregator.fetchEvents(symbol, userId),
@@ -141,18 +156,15 @@ export class ProviderAggregatorService {
   /** Get historical prices (SWR-cached). */
   async getHistoricalPrices(
     symbol: string,
-    userId: string = "system",
+    userId: string = SYSTEM_USER,
     from: Date,
     to: Date,
-    options?: { forceRefresh?: boolean },
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<HistoricalPrice[]>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getHistoricalPrices",
-      [
-        symbol.toUpperCase(),
-        from.toISOString().split("T")[0],
-        to.toISOString().split("T")[0],
-      ],
+      [symbol.toUpperCase(), isoDay(from), isoDay(to)],
       () => this.aggregator.fetchHistoricalPrices(symbol, userId, from, to),
       options,
     );
@@ -161,10 +173,11 @@ export class ProviderAggregatorService {
   /** Get macroeconomic indicator data (SWR-cached). */
   async getMacroIndicator(
     indicator: string,
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<MacroIndicatorData | null>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getMacroIndicator",
       [indicator.toUpperCase()],
       () => this.aggregator.fetchMacroIndicator(indicator, userId),
@@ -175,10 +188,11 @@ export class ProviderAggregatorService {
   /** Get company profile / fundamentals (SWR-cached). */
   async getCompanyProfile(
     symbol: string,
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<CompanyProfile | null>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getCompanyProfile",
       [symbol.toUpperCase()],
       () => this.aggregator.fetchProfile(symbol, userId),
@@ -190,12 +204,13 @@ export class ProviderAggregatorService {
   async getOptionChain(
     symbol: string,
     expirationDate: Date,
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<OptionChain | null>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getOptionChain",
-      [symbol.toUpperCase(), expirationDate.toISOString().split("T")[0]],
+      [symbol.toUpperCase(), isoDay(expirationDate)],
       () => this.aggregator.fetchOptionChain(symbol, userId, expirationDate),
       options,
     );
@@ -204,10 +219,11 @@ export class ProviderAggregatorService {
   /** Get recent company news (SWR-cached). */
   async getNews(
     symbol: string,
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<NewsArticle[]>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getNews",
       [symbol.toUpperCase()],
       () => this.aggregator.fetchNews(symbol, userId),
@@ -217,10 +233,11 @@ export class ProviderAggregatorService {
 
   /** Get the IPO calendar (SWR-cached). */
   async getIpoCalendar(
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<IpoEvent[]>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getIpoCalendar",
       ["ALL"],
       () => this.aggregator.fetchIpoCalendar(userId),
@@ -231,10 +248,11 @@ export class ProviderAggregatorService {
   /** Search for matching symbols (SWR-cached). */
   async searchSymbols(
     query: string,
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<SymbolSearchResult[]>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "searchSymbols",
       [query.toLowerCase()],
       () => this.aggregator.searchSymbols(query, userId),
@@ -245,10 +263,11 @@ export class ProviderAggregatorService {
   /** Get insider transactions for a symbol (SWR-cached). */
   async getInsiderTransactions(
     symbol: string,
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<InsiderTransaction[]>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getInsiderTransactions",
       [symbol.toUpperCase()],
       () => this.aggregator.fetchInsiderTransactions(symbol, userId),
@@ -260,11 +279,12 @@ export class ProviderAggregatorService {
   async getTechnicalIndicator(
     symbol: string,
     indicator: string,
-    userId: string = "system",
-    options?: { interval?: string; forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions & { interval?: string },
   ): Promise<MarketDataResponse<TechnicalIndicator | null>> {
     const interval = options?.interval ?? "daily";
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getTechnicalIndicator",
       [symbol.toUpperCase(), indicator.toLowerCase(), interval],
       () =>
@@ -281,10 +301,11 @@ export class ProviderAggregatorService {
   /** Get market movers — gainers/losers/most-active (SWR-cached). */
   async getMarketMovers(
     direction: "gainers" | "losers" | "actives",
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<MarketMover[]>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getMarketMovers",
       [direction],
       () => this.aggregator.fetchMarketMovers(direction, userId),
@@ -304,11 +325,7 @@ export class ProviderAggregatorService {
   }
 
   /** Get provider health status. */
-  getProviderHealth(providerId: string): {
-    status: "enabled" | "degraded" | "disabled";
-    successRate: number;
-    avgLatency: number;
-  } {
+  getProviderHealth(providerId: string): ProviderHealthSummary {
     return this.aggregator.getProviderHealth(providerId);
   }
 

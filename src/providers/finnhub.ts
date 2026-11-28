@@ -10,9 +10,13 @@
  * the aggregator around every call.
  */
 
-import { getLogger } from "../logging/index.js";
 import { ConfigurationError } from "../errors/index.js";
 import { BaseProvider } from "./base-provider.js";
+import type {
+  ProviderContext,
+  ProviderDefinition,
+} from "./provider-definition.js";
+import type { ProviderCredentials } from "../ports/credential-provider.js";
 import type {
   QuoteData,
   DividendData,
@@ -25,8 +29,6 @@ import type {
   IpoEvent,
   SymbolSearchResult,
   InsiderTransaction,
-  DataType,
-  RateLimitConfig,
 } from "../types/index.js";
 import {
   finnhubNews,
@@ -66,7 +68,6 @@ import {
   mapFinnhubProfile,
 } from "./finnhub-mappers.js";
 
-const logger = getLogger("finnhub", "provider-aggregator/providers");
 const FINNHUB_BASE_URL = "https://finnhub.io/api/v1";
 
 /** Format a date as YYYY-MM-DD (Finnhub's expected query format). */
@@ -76,21 +77,6 @@ function ymd(date: Date): string {
 
 export class FinnhubProvider extends BaseProvider {
   readonly name = "finnhub";
-  readonly supportedDataTypes: DataType[] = [
-    "prices",
-    "dividends",
-    "earnings",
-    "events",
-    "ratings",
-    "profile",
-    "news",
-    "ipo",
-    "search",
-    "insider",
-  ];
-  readonly rateLimit: RateLimitConfig = {
-    requestsPerMinute: 60, // Free tier limit
-  };
 
   private apiKey: string;
 
@@ -100,8 +86,11 @@ export class FinnhubProvider extends BaseProvider {
     params: Record<string, string | number>,
   ): Promise<T> => this.get<T>(path, params);
 
-  constructor(credentials: Record<string, string> | null) {
-    super();
+  constructor(
+    credentials: ProviderCredentials | null,
+    context?: Partial<ProviderContext>,
+  ) {
+    super(context);
     const apiKey = credentials?.api_key;
     if (!apiKey) {
       throw new ConfigurationError("Finnhub API key is required");
@@ -117,7 +106,7 @@ export class FinnhubProvider extends BaseProvider {
     const qs = new URLSearchParams(
       Object.entries(params).map(([k, v]): [string, string] => [k, String(v)]),
     ).toString();
-    const response = await fetch(`${FINNHUB_BASE_URL}${path}?${qs}`, {
+    const response = await this.http.fetch(`${FINNHUB_BASE_URL}${path}?${qs}`, {
       headers: { "X-Finnhub-Token": this.apiKey },
     });
     if (!response.ok) {
@@ -221,7 +210,7 @@ export class FinnhubProvider extends BaseProvider {
       );
       const calendarData = data.earningsCalendar ?? [];
 
-      logger.debug("Finnhub earningsCalendar response", {
+      this.logger.debug("Finnhub earningsCalendar response", {
         symbol: symbolUpper,
         count: calendarData.length,
       });
@@ -332,8 +321,29 @@ export class FinnhubProvider extends BaseProvider {
       await this.get<FinnhubQuote>("/quote", { symbol: "AAPL" });
       return true;
     } catch (error) {
-      logger.error("[finnhub] Health check failed:", error);
+      this.logger.error("[finnhub] Health check failed:", error);
       return false;
     }
   }
 }
+
+/** Free tier: 60 requests/minute. */
+export const finnhubDefinition: ProviderDefinition = {
+  name: "finnhub",
+  requiresKey: true,
+  credentialEnv: { apiKey: "FINNHUB_API_KEY" },
+  rateLimits: { perMinute: 60 },
+  reliabilityScore: 4.0,
+  capabilities: [
+    "prices",
+    "dividends",
+    "earnings",
+    "ratings",
+    "profile",
+    "news",
+    "ipo",
+    "search",
+    "insider",
+  ],
+  create: (credentials, context) => new FinnhubProvider(credentials, context),
+};

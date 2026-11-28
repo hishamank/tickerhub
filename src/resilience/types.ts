@@ -1,8 +1,5 @@
 /**
  * Resilience configuration types.
- *
- * Vendored (behavior-preserving) from the source monorepo's `@repo/resilience`,
- * with the global logger dependency replaced by an injectable `Logger`.
  */
 
 import type { Logger } from "../ports/logger.js";
@@ -15,7 +12,7 @@ export interface RetryConfig {
   jitterFactor?: number;
   /** Return false to skip retrying for a specific error. Defaults to retrying all errors. */
   shouldRetry?: (error: unknown) => boolean;
-  /** Optional logger for retry diagnostics. Defaults to a no-op. */
+  /** Optional logger for retry diagnostics. */
   logger?: Logger;
 }
 
@@ -45,12 +42,14 @@ export interface CircuitBreakerConfig {
    * errors (e.g. rate limits) from tripping the breaker.
    */
   isFailure?: (error: unknown) => boolean;
-  /** Optional logger for state-transition diagnostics. Defaults to a no-op. */
+  /** Optional logger for state-transition diagnostics. */
   logger?: Logger;
+  /** Called after every state transition. */
+  onStateChange?: (next: CircuitState, previous: CircuitState) => void;
 }
 
 export const DEFAULT_CIRCUIT_BREAKER_CONFIG: Required<
-  Omit<CircuitBreakerConfig, "name" | "logger">
+  Omit<CircuitBreakerConfig, "name" | "logger" | "onStateChange">
 > = {
   failureThreshold: 5,
   resetTimeoutMs: 30000,

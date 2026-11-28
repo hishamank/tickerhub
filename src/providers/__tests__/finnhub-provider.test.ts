@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { FinnhubProvider } from "../finnhub.js";
+import { FinnhubProvider, finnhubDefinition } from "../finnhub.js";
 
 const creds = { api_key: "test-key" };
 
@@ -26,7 +26,7 @@ describe("FinnhubProvider (fetch-based)", () => {
   it("exposes correct metadata", () => {
     const p = new FinnhubProvider(creds);
     expect(p.name).toBe("finnhub");
-    expect(p.supportedDataTypes).toContain("prices");
+    expect(finnhubDefinition.capabilities).toContain("prices");
   });
 
   it("sends the API key as a header and maps a quote", async () => {

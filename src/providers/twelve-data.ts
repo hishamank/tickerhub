@@ -9,15 +9,17 @@
  * so symbol validation is relaxed compared to stock-only providers.
  */
 
-import { getLogger } from "../logging/index.js";
 import { ConfigurationError } from "../errors/index.js";
 import { validateSymbol } from "./provider-utils.js";
 import { BaseProvider } from "./base-provider.js";
 import type {
+  ProviderContext,
+  ProviderDefinition,
+} from "./provider-definition.js";
+import type { ProviderCredentials } from "../ports/credential-provider.js";
+import type {
   QuoteData,
   HistoricalPrice,
-  DataType,
-  RateLimitConfig,
 } from "../types/index.js";
 import { ProviderError } from "../types/provider.js";
 import { QuoteDataSchema, validateData } from "../types/validation.js";
@@ -28,25 +30,18 @@ import type {
 } from "./twelve-data-types.js";
 import { handleHttpStatus, handleApiError } from "./twelve-data-types.js";
 
-const logger = getLogger(
-  "twelve-data",
-  "packages/provider-aggregator/src/providers/twelve-data.ts",
-);
 
 export class TwelveDataProvider extends BaseProvider {
   readonly name = "twelve-data";
-  readonly supportedDataTypes: DataType[] = ["prices"];
-  readonly rateLimit: RateLimitConfig = {
-    requestsPerMinute: 8,
-    requestsPerDay: 800,
-    burstLimit: 4,
-  };
 
   private apiKey: string;
   private baseUrl = "https://api.twelvedata.com";
 
-  constructor(credentials: Record<string, string> | null) {
-    super();
+  constructor(
+    credentials: ProviderCredentials | null,
+    context?: Partial<ProviderContext>,
+  ) {
+    super(context);
 
     const apiKey = credentials?.api_key;
     if (!apiKey) {
@@ -68,7 +63,7 @@ export class TwelveDataProvider extends BaseProvider {
     try {
       const url = `${this.baseUrl}/quote?symbol=${encodeURIComponent(symbol)}&apikey=${this.apiKey}`;
 
-      const response = await fetch(url);
+      const response = await this.http.fetch(url);
 
       if (!response.ok) {
         handleHttpStatus(response.status, symbol);
@@ -79,7 +74,7 @@ export class TwelveDataProvider extends BaseProvider {
         | TwelveDataErrorResponse;
 
       if ("status" in data && data.status === "error") {
-        handleApiError(data as TwelveDataErrorResponse, symbol);
+        handleApiError(data as TwelveDataErrorResponse, symbol, this.logger);
       }
 
       const quote = data as TwelveDataQuoteResponse;
@@ -130,7 +125,7 @@ export class TwelveDataProvider extends BaseProvider {
         `&interval=1day&start_date=${startDate}&end_date=${endDate}` +
         `&apikey=${this.apiKey}`;
 
-      const response = await fetch(url);
+      const response = await this.http.fetch(url);
 
       if (!response.ok) {
         handleHttpStatus(response.status, symbol);
@@ -142,6 +137,7 @@ export class TwelveDataProvider extends BaseProvider {
         handleApiError(
           { code: data.code ?? 400, message: data.message ?? "Unknown error", status: "error" },
           symbol,
+          this.logger,
         );
       }
 
@@ -168,7 +164,7 @@ export class TwelveDataProvider extends BaseProvider {
   override async healthCheck(): Promise<boolean> {
     try {
       const url = `${this.baseUrl}/quote?symbol=AAPL&apikey=${this.apiKey}`;
-      const response = await fetch(url);
+      const response = await this.http.fetch(url);
 
       if (!response.ok) return false;
 
@@ -180,8 +176,21 @@ export class TwelveDataProvider extends BaseProvider {
 
       return true;
     } catch (error) {
-      logger.error("[twelve-data] Health check failed:", error);
+      this.logger.error("[twelve-data] Health check failed:", error);
       return false;
     }
   }
 }
+
+/** Free tier: 8 requests/minute, 800/day. */
+export const twelveDataDefinition: ProviderDefinition = {
+  name: "twelve-data",
+  requiresKey: true,
+  credentialEnv: { apiKey: "TWELVE_DATA_API_KEY" },
+  rateLimits: { perMinute: 8, perDay: 800 },
+  reliabilityScore: 3.5,
+  capabilities: [
+    "prices",
+  ],
+  create: (credentials, context) => new TwelveDataProvider(credentials, context),
+};

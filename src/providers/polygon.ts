@@ -1,14 +1,16 @@
 import { Decimal } from "decimal.js";
 import { ConfigurationError } from "../errors/index.js";
-import { getLogger } from "../logging/index.js";
 import { BaseProvider } from "./base-provider.js";
 import type {
-  DataType,
+  ProviderContext,
+  ProviderDefinition,
+} from "./provider-definition.js";
+import type { ProviderCredentials } from "../ports/credential-provider.js";
+import type {
   DividendData,
   EventData,
   HistoricalPrice,
   QuoteData,
-  RateLimitConfig,
 } from "../types/index.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import {
@@ -19,10 +21,6 @@ import {
   validateData,
 } from "../types/validation.js";
 
-const logger = getLogger(
-  "polygon",
-  "packages/provider-aggregator/src/providers/polygon.ts",
-);
 
 interface PolygonSnapshotResponse {
   ticker?: {
@@ -64,13 +62,14 @@ interface PolygonSplitResult {
 
 export class PolygonProvider extends BaseProvider {
   readonly name = "polygon";
-  readonly supportedDataTypes: DataType[] = ["prices", "dividends", "events"];
-  readonly rateLimit: RateLimitConfig = { requestsPerMinute: 5 };
   private readonly apiKey: string;
   private readonly baseUrl = "https://api.polygon.io";
 
-  constructor(credentials: Record<string, string> | null) {
-    super();
+  constructor(
+    credentials: ProviderCredentials | null,
+    context?: Partial<ProviderContext>,
+  ) {
+    super(context);
     const apiKey = credentials?.api_key;
     if (!apiKey) {
       throw new ConfigurationError("Polygon API key is required");
@@ -214,7 +213,7 @@ export class PolygonProvider extends BaseProvider {
     const url = new URL(path, this.baseUrl);
     url.searchParams.append("apiKey", this.apiKey);
     try {
-      const response = await fetch(url);
+      const response = await this.http.fetch(url);
 
       if (!response.ok) {
         throw this.mapHttpError(response.status);
@@ -223,7 +222,7 @@ export class PolygonProvider extends BaseProvider {
       try {
         return await response.json() as T;
       } catch (error) {
-        logger.error("[polygon] Failed to parse response", { context });
+        this.logger.error("[polygon] Failed to parse response", { context });
         return this.handleHttpError(error, context);
       }
     } catch (error) {
@@ -297,3 +296,18 @@ export class PolygonProvider extends BaseProvider {
     );
   }
 }
+
+/** Free tier: 5 requests/minute, delayed data. */
+export const polygonDefinition: ProviderDefinition = {
+  name: "polygon",
+  requiresKey: true,
+  credentialEnv: { apiKey: "POLYGON_API_KEY" },
+  rateLimits: { perMinute: 5 },
+  reliabilityScore: 4.0,
+  capabilities: [
+    "prices",
+    "dividends",
+    "events",
+  ],
+  create: (credentials, context) => new PolygonProvider(credentials, context),
+};

@@ -54,4 +54,41 @@ describe("InMemoryCache", () => {
     expect(removed).toBe(1);
     expect(await cache.get("axbxc")).toBe(2);
   });
+
+  it("evicts the least-recently-used entry past maxEntries", async () => {
+    const cache = new InMemoryCache({ maxEntries: 2 });
+    await cache.set("a", 1);
+    await cache.set("b", 2);
+    await cache.get("a"); // touch: "b" is now the oldest
+    await cache.set("c", 3);
+
+    expect(cache.size).toBe(2);
+    expect(await cache.get("a")).toBe(1);
+    expect(await cache.get("b")).toBeNull();
+    expect(await cache.get("c")).toBe(3);
+  });
+
+  it("drops expired entries before live ones when over capacity", async () => {
+    vi.useFakeTimers();
+    try {
+      const cache = new InMemoryCache({ maxEntries: 2 });
+      await cache.set("short", 1, 1);
+      await cache.set("long", 2, 1000);
+      vi.advanceTimersByTime(2_000);
+      await cache.set("new", 3, 1000);
+
+      expect(await cache.get("long")).toBe(2);
+      expect(await cache.get("new")).toBe(3);
+      expect(cache.size).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("overwriting a key does not grow the cache", async () => {
+    const cache = new InMemoryCache({ maxEntries: 2 });
+    for (let i = 0; i < 10; i++) await cache.set("same", i);
+    expect(cache.size).toBe(1);
+    expect(await cache.get("same")).toBe(9);
+  });
 });

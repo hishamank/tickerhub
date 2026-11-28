@@ -1,8 +1,8 @@
 /**
  * Provider Types
  *
- * Defines the standard interface that all market data providers must implement,
- * along with common types for provider configuration, errors, and responses.
+ * The contract every market data provider implements, the data-type taxonomy
+ * the aggregator routes on, and the response envelope the service returns.
  */
 
 /**
@@ -29,43 +29,21 @@ export type DataType =
   | "forex_rate"
   | "forex_historical";
 
-/**
- * Provider error codes for standardized error handling
- */
-export enum ProviderErrorCode {
-  RATE_LIMIT_EXCEEDED = "RATE_LIMIT_EXCEEDED",
-  SYMBOL_NOT_FOUND = "SYMBOL_NOT_FOUND",
-  AUTHENTICATION_FAILED = "AUTHENTICATION_FAILED",
-  NETWORK_ERROR = "NETWORK_ERROR",
-  TIMEOUT = "TIMEOUT",
-  INVALID_REQUEST = "INVALID_REQUEST",
-  PROVIDER_ERROR = "PROVIDER_ERROR",
-}
+// ProviderError lives with the rest of the error hierarchy; re-exported here
+// because it is part of the provider contract.
+export { ProviderError, ProviderErrorCode } from "../errors/provider-error.js";
+
+/** The caller identity used when no per-user credential scope applies. */
+export const SYSTEM_USER = "system";
 
 /**
- * Custom error class for provider-specific errors
+ * Request quota per window. A missing or null window is unlimited.
  */
-export class ProviderError extends Error {
-  constructor(
-    public readonly code: ProviderErrorCode,
-    message: string,
-    public readonly retryable: boolean = false,
-    public readonly retryAfter?: number, // seconds to wait before retrying
-  ) {
-    super(message);
-    this.name = "ProviderError";
-  }
-}
-
-/**
- * Rate limit configuration for a provider
- */
-export interface RateLimitConfig {
-  requestsPerMinute?: number | null;
-  requestsPerHour?: number | null;
-  requestsPerDay?: number | null;
-  burstLimit?: number | null;
-  monthlyLimit?: number | null;
+export interface RateLimits {
+  perMinute?: number | null;
+  perHour?: number | null;
+  perDay?: number | null;
+  perMonth?: number | null;
 }
 
 /**
@@ -74,30 +52,16 @@ export interface RateLimitConfig {
 export type ProviderStatus = "enabled" | "disabled" | "degraded";
 
 /**
- * Provider health metrics
- */
-export interface HealthStatus {
-  provider: string;
-  status: ProviderStatus;
-  successRate: number; // 0.0 - 1.0
-  avgLatencyMs: number;
-  consecutiveFailures: number;
-  lastCheckedAt: Date;
-  disabledUntil?: Date;
-}
-
-/**
- * Base interface that all market data providers must implement
+ * The behavior contract every market data provider implements.
+ *
+ * A provider is pure behavior: `fetchQuote` plus whichever optional methods it
+ * supports. Routing metadata (rate limits, the data types it is routed for,
+ * credential requirements) lives on its `ProviderDefinition`, not here — an
+ * optional method that is absent is simply a capability the provider lacks.
  */
 export interface MarketDataProvider {
   /** Unique provider name */
   readonly name: string;
-
-  /** Data types this provider supports */
-  readonly supportedDataTypes: DataType[];
-
-  /** Rate limit configuration */
-  readonly rateLimit: RateLimitConfig;
 
   /**
    * Fetch current stock quote (required for all providers)
@@ -222,29 +186,23 @@ export interface MarketDataProvider {
 }
 
 /**
- * Market data request parameters
- */
-export interface MarketDataRequest {
-  dataType: DataType;
-  symbol: string;
-  forceRefresh?: boolean;
-  timeRange?: {
-    start: Date;
-    end: Date;
-  };
-}
-
-/**
  * Response metadata included with all market data responses.
  *
  * `source` is the unambiguous discriminator: `"cache"` when served from the SWR
- * cache, `"provider"` when freshly aggregated. `provider` is a human-readable
- * label of the serving layer (`"cache"` / `"aggregator"`); prefer `source` for
- * programmatic checks. `cached`/`stale` describe the cache entry's freshness.
+ * cache, `"provider"` when freshly aggregated. `provider` labels the serving
+ * layer (`"cache"` / `"aggregator"`); `servedBy` names the upstream provider
+ * that actually produced the data. `cached`/`stale` describe the cache entry's
+ * freshness.
  */
 export interface ResponseMetadata {
   source: "cache" | "provider";
   provider: string;
+  /**
+   * The provider that produced the data (e.g. `"yahoo-finance"`). Absent when
+   * no provider had data, or for cache entries written before provenance was
+   * recorded.
+   */
+  servedBy?: string;
   cached: boolean;
   stale: boolean;
   retrievedAt: Date;
@@ -260,20 +218,6 @@ export interface MarketDataResponse<T> {
   metadata: ResponseMetadata;
 }
 
-/**
- * Provider capability information
- */
-export interface ProviderCapability {
-  dataType: DataType;
-  providers: Array<{
-    name: string;
-    reliability: number;
-    priority: number;
-    enabled: boolean;
-  }>;
-}
-
-// Import data types (forward reference - will be defined in data.ts)
 import type {
   QuoteData,
   DividendData,

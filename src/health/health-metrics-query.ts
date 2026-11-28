@@ -1,22 +1,25 @@
 /**
- * Health Metrics Query Service
+ * Health Metrics Query
  *
- * Provides methods to query provider health metrics, rate limit status,
- * and recent errors for monitoring and dashboard purposes.
+ * Read model over the live health monitor and rate-limit tracker, for
+ * monitoring and dashboards: per-provider metrics, remaining quota, recent
+ * errors, and a system summary.
  */
 
-import type { HealthMonitor } from "./health-monitor.js";
+import type { HealthMetrics, HealthMonitor } from "./health-monitor.js";
 import type { RateLimitTracker } from "../rate-limiting/tracker.js";
+import type { ProviderStatus } from "../types/provider.js";
 
 export interface ProviderHealthMetrics {
   name: string;
-  status: "enabled" | "disabled" | "degraded";
+  status: ProviderStatus;
   successCount: number;
   failureCount: number;
   avgLatencyMs: number;
   consecutiveFailures: number;
   lastSuccessAt: Date | null;
   lastFailureAt: Date | null;
+  /** Success rate over the recent window, as a percentage (0–100). */
   successRate: number;
 }
 
@@ -40,64 +43,59 @@ export interface ProviderErrorInfo {
   errorMessage: string;
 }
 
+export interface SystemHealthSummary {
+  totalProviders: number;
+  enabledProviders: number;
+  disabledProviders: number;
+  /** Success rate across all providers, as a percentage (0–100). */
+  overallSuccessRate: number;
+  avgLatencyMs: number;
+}
+
+const round2 = (value: number): number => Math.round(value * 100) / 100;
+
+const percentage = (part: number, total: number): number =>
+  total > 0 ? round2((part / total) * 100) : 0;
+
+function toProviderMetrics(
+  name: string,
+  metrics: HealthMetrics,
+): ProviderHealthMetrics {
+  return {
+    name,
+    status: metrics.status,
+    successCount: metrics.successCount,
+    failureCount: metrics.failureCount,
+    avgLatencyMs: metrics.avgLatencyMs,
+    consecutiveFailures: metrics.consecutiveFailures,
+    lastSuccessAt: metrics.lastSuccessAt ?? null,
+    lastFailureAt: metrics.lastFailureAt ?? null,
+    successRate: percentage(
+      metrics.successCount,
+      metrics.successCount + metrics.failureCount,
+    ),
+  };
+}
+
 export class HealthMetricsQuery {
   constructor(
-    private healthMonitor: HealthMonitor,
-    private rateLimitTracker: RateLimitTracker,
+    private readonly healthMonitor: HealthMonitor,
+    private readonly rateLimitTracker: RateLimitTracker,
   ) {}
 
-  /**
-   * Get health metrics for all providers
-   */
+  /** Health metrics for every provider that has been called. */
   async getAllProviderMetrics(): Promise<ProviderHealthMetrics[]> {
-    const allMetrics = this.healthMonitor.getAllMetrics();
-
-    return Array.from(allMetrics.entries()).map(([name, metrics]) => {
-      const totalRequests = metrics.successCount + metrics.failureCount;
-      const successRate =
-        totalRequests > 0 ? (metrics.successCount / totalRequests) * 100 : 0;
-
-      return {
-        name,
-        status: metrics.status,
-        successCount: metrics.successCount,
-        failureCount: metrics.failureCount,
-        avgLatencyMs: metrics.avgLatencyMs,
-        consecutiveFailures: metrics.consecutiveFailures,
-        lastSuccessAt: metrics.lastSuccessAt ?? null,
-        lastFailureAt: metrics.lastFailureAt ?? null,
-        successRate: Math.round(successRate * 100) / 100,
-      };
-    });
+    return [...this.healthMonitor.getAllMetrics()].map(([name, metrics]) =>
+      toProviderMetrics(name, metrics),
+    );
   }
 
-  /**
-   * Get health metrics for a specific provider
-   */
+  /** Health metrics for one provider, or null if it was never called. */
   async getProviderMetrics(
     providerName: string,
   ): Promise<ProviderHealthMetrics | null> {
     const metrics = this.healthMonitor.getMetrics(providerName);
-
-    if (!metrics) {
-      return null;
-    }
-
-    const totalRequests = metrics.successCount + metrics.failureCount;
-    const successRate =
-      totalRequests > 0 ? (metrics.successCount / totalRequests) * 100 : 0;
-
-    return {
-      name: providerName,
-      status: metrics.status,
-      successCount: metrics.successCount,
-      failureCount: metrics.failureCount,
-      avgLatencyMs: metrics.avgLatencyMs,
-      consecutiveFailures: metrics.consecutiveFailures,
-      lastSuccessAt: metrics.lastSuccessAt ?? null,
-      lastFailureAt: metrics.lastFailureAt ?? null,
-      successRate: Math.round(successRate * 100) / 100,
-    };
+    return metrics ? toProviderMetrics(providerName, metrics) : null;
   }
 
   /**
@@ -113,13 +111,15 @@ export class HealthMetricsQuery {
       credentials,
       providerName,
     );
+    const tracked = (value: number): number | undefined =>
+      value >= 0 ? value : undefined;
     return {
       provider: providerName,
       remaining: {
-        perMinute: budget.minute >= 0 ? budget.minute : undefined,
-        perHour: budget.hour >= 0 ? budget.hour : undefined,
-        perDay: budget.day >= 0 ? budget.day : undefined,
-        perMonth: budget.month >= 0 ? budget.month : undefined,
+        perMinute: tracked(budget.minute),
+        perHour: tracked(budget.hour),
+        perDay: tracked(budget.day),
+        perMonth: tracked(budget.month),
       },
     };
   }
@@ -143,44 +143,24 @@ export class HealthMetricsQuery {
       }));
   }
 
-  /**
-   * Get overall system health summary
-   */
-  async getSystemHealthSummary(): Promise<{
-    totalProviders: number;
-    enabledProviders: number;
-    disabledProviders: number;
-    overallSuccessRate: number;
-    avgLatencyMs: number;
-  }> {
-    const allMetrics = await this.getAllProviderMetrics();
+  /** Overall system health summary. */
+  async getSystemHealthSummary(): Promise<SystemHealthSummary> {
+    const all = await this.getAllProviderMetrics();
+    const count = (status: ProviderStatus): number =>
+      all.filter((m) => m.status === status).length;
+    const sum = (pick: (m: ProviderHealthMetrics) => number): number =>
+      all.reduce((total, m) => total + pick(m), 0);
 
-    const enabledProviders = allMetrics.filter(
-      (m) => m.status === "enabled",
-    ).length;
-    const disabledProviders = allMetrics.filter(
-      (m) => m.status === "disabled",
-    ).length;
-
-    const totalSuccess = allMetrics.reduce((sum, m) => sum + m.successCount, 0);
-    const totalFailure = allMetrics.reduce((sum, m) => sum + m.failureCount, 0);
-    const totalRequests = totalSuccess + totalFailure;
-
-    const overallSuccessRate =
-      totalRequests > 0 ? (totalSuccess / totalRequests) * 100 : 0;
-
-    const avgLatencyMs =
-      allMetrics.length > 0
-        ? allMetrics.reduce((sum, m) => sum + m.avgLatencyMs, 0) /
-          allMetrics.length
-        : 0;
+    const successes = sum((m) => m.successCount);
+    const failures = sum((m) => m.failureCount);
 
     return {
-      totalProviders: allMetrics.length,
-      enabledProviders,
-      disabledProviders,
-      overallSuccessRate: Math.round(overallSuccessRate * 100) / 100,
-      avgLatencyMs: Math.round(avgLatencyMs * 100) / 100,
+      totalProviders: all.length,
+      enabledProviders: count("enabled"),
+      disabledProviders: count("disabled"),
+      overallSuccessRate: percentage(successes, successes + failures),
+      avgLatencyMs:
+        all.length > 0 ? round2(sum((m) => m.avgLatencyMs) / all.length) : 0,
     };
   }
 }

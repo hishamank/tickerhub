@@ -1,4 +1,3 @@
-import { getLogger } from "../logging/index.js";
 /**
  * Yahoo Finance Provider
  *
@@ -9,14 +8,17 @@ import { getLogger } from "../logging/index.js";
 import YahooFinance from "yahoo-finance2";
 import { BaseProvider } from "./base-provider.js";
 import type {
+  ProviderContext,
+  ProviderDefinition,
+} from "./provider-definition.js";
+import type { ProviderCredentials } from "../ports/credential-provider.js";
+import type {
   QuoteData,
   DividendData,
   EventData,
   EarningsData,
   HistoricalPrice,
   CompanyProfile,
-  DataType,
-  RateLimitConfig,
 } from "../types/index.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import {
@@ -38,7 +40,6 @@ import {
   mapYahooProfile,
 } from "./yahoo-mappers.js";
 
-const logger = getLogger("yahoo-finance", "provider-aggregator/providers");
 
 // yahoo-finance2 v3 ships dual CJS/ESM with an awkward default export: under
 // ESM the default is the class, but in a bundled-CJS consumer the interop
@@ -52,20 +53,13 @@ const yahooFinance = new ResolvedYahooFinance();
 
 export class YahooFinanceProvider extends BaseProvider {
   readonly name = "yahoo-finance";
-  readonly supportedDataTypes: DataType[] = [
-    "prices",
-    "dividends",
-    "earnings",
-    "events",
-    "profile",
-  ];
-  readonly rateLimit: RateLimitConfig = {
-    requestsPerHour: 2000, // Yahoo Finance free tier limit
-  };
 
-  constructor(_credentials: Record<string, string> | null = null) {
-    super();
-    // Yahoo Finance doesn't require API key
+  /** Yahoo Finance is keyless; `_credentials` exists for a uniform signature. */
+  constructor(
+    _credentials: ProviderCredentials | null = null,
+    context?: Partial<ProviderContext>,
+  ) {
+    super(context);
   }
 
   /**
@@ -315,8 +309,24 @@ export class YahooFinanceProvider extends BaseProvider {
       await yahooFinance.quote("AAPL");
       return true;
     } catch (error) {
-      logger.error("[yahoo-finance] Health check failed:", error);
+      this.logger.error("[yahoo-finance] Health check failed:", error);
       return false;
     }
   }
 }
+
+/** Keyless; undocumented IP throttling, so no modelled quota. */
+export const yahooFinanceDefinition: ProviderDefinition = {
+  name: "yahoo-finance",
+  requiresKey: false,
+  rateLimits: {},
+  reliabilityScore: 4.5,
+  capabilities: [
+    "prices",
+    "dividends",
+    "earnings",
+    "events",
+    "profile",
+  ],
+  create: (credentials, context) => new YahooFinanceProvider(credentials, context),
+};

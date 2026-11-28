@@ -6,23 +6,21 @@
  * rates, treasury yields, and unemployment data.
  */
 
-import { getLogger } from "../logging/index.js";
 import { ConfigurationError } from "../errors/index.js";
 import { BaseProvider } from "./base-provider.js";
 import type {
+  ProviderContext,
+  ProviderDefinition,
+} from "./provider-definition.js";
+import type { ProviderCredentials } from "../ports/credential-provider.js";
+import type {
   QuoteData,
   MacroIndicatorData,
-  DataType,
-  RateLimitConfig,
 } from "../types/index.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import { MacroIndicatorDataSchema } from "../types/macro.js";
 import { validateData } from "../types/validation.js";
 
-const logger = getLogger(
-  "nasdaq-data-link",
-  "packages/provider-aggregator/src/providers/nasdaq-data-link.ts",
-);
 
 const FRED_SERIES_METADATA: Record<
   string,
@@ -41,17 +39,14 @@ const BASE_URL = "https://data.nasdaq.com/api/v3/datasets/FRED";
 
 export class NasdaqDataLinkProvider extends BaseProvider {
   readonly name = "nasdaq-data-link";
-  readonly supportedDataTypes: DataType[] = ["macro"];
-  readonly rateLimit: RateLimitConfig = {
-    requestsPerMinute: 10,
-    requestsPerDay: 50,
-    burstLimit: 3,
-  };
 
   private apiKey: string;
 
-  constructor(credentials: Record<string, string> | null) {
-    super();
+  constructor(
+    credentials: ProviderCredentials | null,
+    context?: Partial<ProviderContext>,
+  ) {
+    super(context);
 
     const apiKey = credentials?.api_key;
     if (!apiKey) {
@@ -72,7 +67,7 @@ export class NasdaqDataLinkProvider extends BaseProvider {
 
     try {
       const url = this.buildUrl(seriesId);
-      const response = await fetch(url);
+      const response = await this.http.fetch(url);
 
       if (!response.ok) {
         return this.handleApiError(response, seriesId);
@@ -100,7 +95,7 @@ export class NasdaqDataLinkProvider extends BaseProvider {
           results.push(data);
         }
       } catch (error: unknown) {
-        logger.warn(`Failed to fetch indicator ${indicator}:`, {
+        this.logger.warn(`Failed to fetch indicator ${indicator}:`, {
           error: error instanceof Error ? error.message : String(error),
         });
       }
@@ -112,10 +107,10 @@ export class NasdaqDataLinkProvider extends BaseProvider {
   override async healthCheck(): Promise<boolean> {
     try {
       const url = `${BASE_URL}/GDP.json?api_key=${this.apiKey}&rows=1`;
-      const response = await fetch(url);
+      const response = await this.http.fetch(url);
       return response.ok;
     } catch {
-      logger.error("[nasdaq-data-link] Health check failed");
+      this.logger.error("[nasdaq-data-link] Health check failed");
       return false;
     }
   }
@@ -146,7 +141,7 @@ export class NasdaqDataLinkProvider extends BaseProvider {
     }
 
     if (response.status === 404) {
-      logger.warn(`[nasdaq-data-link] Series ${seriesId} not found`);
+      this.logger.warn(`[nasdaq-data-link] Series ${seriesId} not found`);
       return null;
     }
 
@@ -172,7 +167,7 @@ export class NasdaqDataLinkProvider extends BaseProvider {
 
     const dataset = body?.dataset;
     if (!dataset?.data || dataset.data.length === 0) {
-      logger.warn(`[nasdaq-data-link] No data for series ${seriesId}`);
+      this.logger.warn(`[nasdaq-data-link] No data for series ${seriesId}`);
       return null;
     }
 
@@ -185,7 +180,7 @@ export class NasdaqDataLinkProvider extends BaseProvider {
     const value = Number(latestRow[1]);
 
     if (Number.isNaN(value)) {
-      logger.warn(`[nasdaq-data-link] Non-numeric value for ${seriesId}`);
+      this.logger.warn(`[nasdaq-data-link] Non-numeric value for ${seriesId}`);
       return null;
     }
 
@@ -241,3 +236,16 @@ export class NasdaqDataLinkProvider extends BaseProvider {
     }
   }
 }
+
+/** Authenticated free key: 50,000 requests/day (50/day applies only keyless). */
+export const nasdaqDataLinkDefinition: ProviderDefinition = {
+  name: "nasdaq-data-link",
+  requiresKey: true,
+  credentialEnv: { apiKey: "NASDAQ_DATA_LINK_API_KEY" },
+  rateLimits: { perDay: 50000 },
+  reliabilityScore: 3.5,
+  capabilities: [
+    "macro",
+  ],
+  create: (credentials, context) => new NasdaqDataLinkProvider(credentials, context),
+};

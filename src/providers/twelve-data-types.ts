@@ -4,13 +4,9 @@
  * Extracted from twelve-data.ts to keep files under the 300-line limit.
  */
 
-import { getLogger } from "../logging/index.js";
+import type { Logger } from "../ports/logger.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 
-const logger = getLogger(
-  "twelve-data",
-  "packages/provider-aggregator/src/providers/twelve-data-types.ts",
-);
 
 /** Twelve Data quote endpoint response shape */
 export interface TwelveDataQuoteResponse {
@@ -102,8 +98,9 @@ export function handleHttpStatus(status: number, symbol: string): never {
 export function handleApiError(
   error: TwelveDataErrorResponse,
   symbol: string,
+  logger: Logger,
 ): never {
-  logger.warn(`[twelve-data] API error for ${symbol}:`, {
+  logger.warn(`API error for ${symbol}:`, {
     code: error.code,
     message: error.message,
   });

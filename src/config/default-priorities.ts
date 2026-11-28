@@ -1,20 +1,23 @@
 /**
  * Default Provider Priorities
  *
- * Defines default provider priority order by data type.
+ * The default provider order per data type — the one piece of routing policy
+ * that spans providers and so cannot live on a single provider's definition.
  *
- * Priority is based on:
+ * Order is based on:
  * 1. Data quality for that specific type
  * 2. Rate limit generosity
  * 3. Reliability score
+ *
+ * A provider is only routed for a data type its definition lists under
+ * `capabilities`; `catalog.test.ts` keeps this table and the catalog in sync.
  */
 
 import type { DataType } from "../types/provider.js";
 
-/**
- * Default provider priority order by data type
- */
-export const DEFAULT_PROVIDER_PRIORITIES: Record<DataType, string[]> = {
+export const DEFAULT_PROVIDER_PRIORITIES: Readonly<
+  Record<DataType, readonly string[]>
+> = {
   // Quotes: Yahoo has no API key, best free limits. Alpaca has generous rate limits (IEX data, US-only).
   // Marketstack is last-resort fallback for international tickers (very restrictive free tier)
   prices: [
@@ -84,225 +87,7 @@ export const DEFAULT_PROVIDER_PRIORITIES: Record<DataType, string[]> = {
   forex_historical: ["alpha-vantage"],
 };
 
-/**
- * Get provider priority for a data type
- */
-export function getProviderPriority(dataType: DataType): string[] {
-  return DEFAULT_PROVIDER_PRIORITIES[dataType] || [];
+/** Default provider order for a data type (best first). */
+export function getProviderPriority(dataType: DataType): readonly string[] {
+  return DEFAULT_PROVIDER_PRIORITIES[dataType] ?? [];
 }
-
-/**
- * Provider reliability scores (0-5)
- * Used as tiebreaker when multiple providers are available
- */
-export const PROVIDER_RELIABILITY_SCORES: Record<string, number> = {
-  "yahoo-finance": 4.5,
-  finnhub: 4.0,
-  tiingo: 3.5,
-  fmp: 3.5,
-  polygon: 4.0,
-  "alpha-vantage": 3.0,
-  "twelve-data": 3.5,
-  alpaca: 4.0,
-  "nasdaq-data-link": 3.5,
-  marketstack: 2.5,
-};
-
-/**
- * Built-in provider metadata used as baseline when DB rows are missing.
- * DB rows override these values when present.
- */
-export interface BuiltinProviderMeta {
-  name: string;
-  providerType: string;
-  requiresKey: boolean;
-  reliabilityScore: number;
-  paidTier: boolean;
-  supportedDataTypes: DataType[];
-  rateLimitPerMinute: number | null;
-  rateLimitPerHour: number | null;
-  rateLimitPerDay: number | null;
-  rateLimitPerMonth: number | null;
-}
-
-export const BUILTIN_PROVIDERS: BuiltinProviderMeta[] = [
-  {
-    name: "yahoo-finance",
-    providerType: "market_data",
-    requiresKey: false,
-    reliabilityScore: 4.5,
-    paidTier: false,
-    supportedDataTypes: ["prices", "dividends", "earnings", "events", "profile"],
-    rateLimitPerMinute: null,
-    rateLimitPerHour: null,
-    rateLimitPerDay: null,
-    rateLimitPerMonth: null,
-  },
-  {
-    name: "finnhub",
-    providerType: "market_data",
-    requiresKey: true,
-    reliabilityScore: 4.0,
-    paidTier: false,
-    supportedDataTypes: [
-      "prices",
-      "dividends",
-      "earnings",
-      "ratings",
-      "profile",
-      "news",
-      "ipo",
-      "search",
-      "insider",
-    ],
-    rateLimitPerMinute: 60,
-    rateLimitPerHour: null,
-    rateLimitPerDay: null,
-    rateLimitPerMonth: null,
-  },
-  {
-    name: "fmp",
-    providerType: "market_data",
-    requiresKey: true,
-    reliabilityScore: 3.5,
-    paidTier: false,
-    supportedDataTypes: [
-      "prices",
-      "dividends",
-      "earnings",
-      "ratings",
-      "events",
-      "profile",
-      "news",
-      "ipo",
-      "search",
-      "insider",
-      "movers",
-      "forex_rate",
-    ],
-    rateLimitPerMinute: null,
-    rateLimitPerHour: null,
-    rateLimitPerDay: 250,
-    rateLimitPerMonth: null,
-  },
-  {
-    name: "tiingo",
-    providerType: "market_data",
-    requiresKey: true,
-    reliabilityScore: 3.5,
-    paidTier: false,
-    supportedDataTypes: ["prices", "dividends"],
-    rateLimitPerMinute: null,
-    rateLimitPerHour: 50,
-    rateLimitPerDay: 1000,
-    rateLimitPerMonth: null,
-  },
-  {
-    name: "polygon",
-    providerType: "market_data",
-    requiresKey: true,
-    reliabilityScore: 4.0,
-    paidTier: false,
-    supportedDataTypes: ["prices", "dividends", "events"],
-    rateLimitPerMinute: 5,
-    rateLimitPerHour: null,
-    rateLimitPerDay: null,
-    rateLimitPerMonth: null,
-  },
-  {
-    name: "alpha-vantage",
-    providerType: "market_data",
-    requiresKey: true,
-    reliabilityScore: 3.0,
-    paidTier: false,
-    supportedDataTypes: [
-      "prices",
-      "dividends",
-      "earnings",
-      "technicals",
-      "forex_rate",
-      "forex_historical",
-    ],
-    rateLimitPerMinute: 5,
-    rateLimitPerHour: null,
-    rateLimitPerDay: 25, // Free tier dropped from 500 → 100 → 25/day (2023–2024)
-    rateLimitPerMonth: null,
-  },
-  {
-    name: "twelve-data",
-    providerType: "market_data",
-    requiresKey: true,
-    reliabilityScore: 3.5,
-    paidTier: false,
-    supportedDataTypes: ["prices"],
-    rateLimitPerMinute: 8,
-    rateLimitPerHour: null,
-    rateLimitPerDay: 800,
-    rateLimitPerMonth: null,
-  },
-  {
-    name: "alpaca",
-    providerType: "market_data",
-    requiresKey: true,
-    reliabilityScore: 4.0,
-    paidTier: false,
-    supportedDataTypes: ["prices"],
-    rateLimitPerMinute: 200,
-    rateLimitPerHour: null,
-    rateLimitPerDay: null,
-    rateLimitPerMonth: null,
-  },
-  {
-    name: "tradier",
-    providerType: "market_data",
-    requiresKey: true,
-    reliabilityScore: 3.5,
-    paidTier: false,
-    supportedDataTypes: ["options"],
-    rateLimitPerMinute: 120,
-    rateLimitPerHour: null,
-    rateLimitPerDay: null,
-    rateLimitPerMonth: null,
-  },
-  {
-    name: "nasdaq-data-link",
-    providerType: "market_data",
-    requiresKey: true,
-    reliabilityScore: 3.5,
-    paidTier: false,
-    supportedDataTypes: ["macro"],
-    rateLimitPerMinute: null,
-    rateLimitPerHour: null,
-    rateLimitPerDay: 50000, // Authenticated free key: 50k/day (50/day is keyless)
-    rateLimitPerMonth: null,
-  },
-  {
-    name: "marketstack",
-    providerType: "market_data",
-    requiresKey: true,
-    reliabilityScore: 2.5,
-    paidTier: false,
-    supportedDataTypes: ["prices"],
-    rateLimitPerMinute: null,
-    rateLimitPerHour: null,
-    rateLimitPerDay: null,
-    rateLimitPerMonth: 100, // Free tier: 100 requests/month, EOD only
-  },
-  {
-    name: "coingecko",
-    providerType: "market_data",
-    requiresKey: false,
-    reliabilityScore: 4.0,
-    paidTier: false,
-    supportedDataTypes: [
-      "prices",
-      "crypto_quote",
-      "crypto_historical",
-      "crypto_markets",
-    ],
-    rateLimitPerMinute: 30,
-    rateLimitPerHour: null,
-    rateLimitPerDay: null,
-    rateLimitPerMonth: 10000, // Demo key: ~10k calls/month
-  },
-];

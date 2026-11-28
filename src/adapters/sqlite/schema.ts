@@ -68,11 +68,17 @@ const PROVIDER_CONFIG_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = 
   ["rate_limit_per_month", "INTEGER"],
 ];
 
+/** Databases whose schema has already been ensured by this process. */
+const ensured = new WeakSet<Database>();
+
 /**
  * Create the schema (idempotent) and migrate older DBs by adding any columns
- * introduced after their creation. Safe to call on every store construction.
+ * introduced after their creation. Runs once per database connection, however
+ * many stores are built on it.
  */
 export function ensureSchema(db: Database): void {
+  if (ensured.has(db)) return;
+
   db.exec(SQLITE_SCHEMA);
 
   const existing = new Set(
@@ -87,4 +93,6 @@ export function ensureSchema(db: Database): void {
       db.exec(`ALTER TABLE provider_configs ADD COLUMN ${column} ${type}`);
     }
   }
+
+  ensured.add(db);
 }

@@ -1,4 +1,3 @@
-import { getLogger } from "../logging/index.js";
 import { ConfigurationError } from "../errors/index.js";
 /**
  * Tiingo Provider
@@ -11,11 +10,14 @@ import { ConfigurationError } from "../errors/index.js";
 
 import { BaseProvider } from "./base-provider.js";
 import type {
+  ProviderContext,
+  ProviderDefinition,
+} from "./provider-definition.js";
+import type { ProviderCredentials } from "../ports/credential-provider.js";
+import type {
   QuoteData,
   DividendData,
   HistoricalPrice,
-  DataType,
-  RateLimitConfig,
 } from "../types/index.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import {
@@ -24,10 +26,6 @@ import {
   validateData,
 } from "../types/validation.js";
 
-const logger = getLogger(
-  "tiingo",
-  "packages/provider-aggregator/src/providers/tiingo.ts",
-);
 
 interface TiingoPrice {
   date: string;
@@ -42,16 +40,15 @@ interface TiingoPrice {
 
 export class TiingoProvider extends BaseProvider {
   readonly name = "tiingo";
-  readonly supportedDataTypes: DataType[] = ["prices", "dividends"];
-  readonly rateLimit: RateLimitConfig = {
-    requestsPerHour: 500, // Free tier limit
-  };
 
   private apiKey: string;
   private baseUrl = "https://api.tiingo.com/tiingo/daily";
 
-  constructor(credentials: Record<string, string> | null) {
-    super();
+  constructor(
+    credentials: ProviderCredentials | null,
+    context?: Partial<ProviderContext>,
+  ) {
+    super(context);
 
     const apiKey = credentials?.api_key;
     if (!apiKey) {
@@ -71,7 +68,7 @@ export class TiingoProvider extends BaseProvider {
       const normalizedSymbol = symbol.toUpperCase();
       const url = `${this.baseUrl}/${normalizedSymbol}/prices?token=${this.apiKey}`;
 
-      const response = await fetch(url);
+      const response = await this.http.fetch(url);
 
       if (!response.ok) {
         if (response.status === 429) {
@@ -167,7 +164,7 @@ export class TiingoProvider extends BaseProvider {
 
       const url = `${this.baseUrl}/${normalizedSymbol}/prices?token=${this.apiKey}&startDate=${startStr}&endDate=${endStr}&format=json&resampleFreq=daily`;
 
-      const response = await fetch(url);
+      const response = await this.http.fetch(url);
 
       if (!response.ok) {
         if (response.status === 429) {
@@ -234,7 +231,7 @@ export class TiingoProvider extends BaseProvider {
 
       const url = `${this.baseUrl}/${normalizedSymbol}/prices?token=${this.apiKey}&startDate=${startStr}&endDate=${endStr}&format=json&resampleFreq=daily`;
 
-      const response = await fetch(url);
+      const response = await this.http.fetch(url);
 
       if (!response.ok) {
         if (response.status === 429) {
@@ -286,11 +283,25 @@ export class TiingoProvider extends BaseProvider {
   override async healthCheck(): Promise<boolean> {
     try {
       const url = `${this.baseUrl}/AAPL/prices?token=${this.apiKey}`;
-      const response = await fetch(url);
+      const response = await this.http.fetch(url);
       return response.ok;
     } catch (error) {
-      logger.error("[tiingo] Health check failed:", error);
+      this.logger.error("[tiingo] Health check failed:", error);
       return false;
     }
   }
 }
+
+/** Free tier: 50 requests/hour, 1000/day. */
+export const tiingoDefinition: ProviderDefinition = {
+  name: "tiingo",
+  requiresKey: true,
+  credentialEnv: { apiKey: "TIINGO_API_KEY" },
+  rateLimits: { perHour: 50, perDay: 1000 },
+  reliabilityScore: 3.5,
+  capabilities: [
+    "prices",
+    "dividends",
+  ],
+  create: (credentials, context) => new TiingoProvider(credentials, context),
+};

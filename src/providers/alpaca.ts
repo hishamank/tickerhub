@@ -13,23 +13,21 @@
  * - US equities only — international symbols return 422
  */
 
-import { getLogger } from "../logging/index.js";
 import { ConfigurationError } from "../errors/index.js";
 
 import { BaseProvider } from "./base-provider.js";
 import type {
+  ProviderContext,
+  ProviderDefinition,
+} from "./provider-definition.js";
+import type { ProviderCredentials } from "../ports/credential-provider.js";
+import type {
   QuoteData,
   HistoricalPrice,
-  DataType,
-  RateLimitConfig,
 } from "../types/index.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import { QuoteDataSchema, validateData } from "../types/validation.js";
 
-const logger = getLogger(
-  "alpaca",
-  "packages/provider-aggregator/src/providers/alpaca.ts",
-);
 
 interface AlpacaSnapshotResponse {
   latestTrade: { p: number; t: string };
@@ -53,17 +51,16 @@ interface AlpacaBarsResponse {
 
 export class AlpacaProvider extends BaseProvider {
   readonly name = "alpaca";
-  readonly supportedDataTypes: DataType[] = ["prices"];
-  readonly rateLimit: RateLimitConfig = {
-    requestsPerMinute: 200,
-  };
 
   private apiKey: string;
   private apiSecret: string;
   private baseUrl = "https://data.alpaca.markets";
 
-  constructor(credentials: Record<string, string> | null) {
-    super();
+  constructor(
+    credentials: ProviderCredentials | null,
+    context?: Partial<ProviderContext>,
+  ) {
+    super(context);
 
     const apiKey = credentials?.api_key;
     const apiSecret = credentials?.api_secret;
@@ -89,7 +86,7 @@ export class AlpacaProvider extends BaseProvider {
     try {
       const normalizedSymbol = symbol.toUpperCase();
       const url = `${this.baseUrl}/v2/stocks/${normalizedSymbol}/snapshot?feed=iex`;
-      const response = await fetch(url, { headers: this.buildHeaders() });
+      const response = await this.http.fetch(url, { headers: this.buildHeaders() });
 
       if (!response.ok) {
         if (response.status === 429) {
@@ -110,7 +107,7 @@ export class AlpacaProvider extends BaseProvider {
         }
 
         if (response.status === 403) {
-          logger.warn(
+          this.logger.warn(
             `[alpaca] 403 Forbidden for quote for ${normalizedSymbol}`,
           );
           return null;
@@ -205,7 +202,7 @@ export class AlpacaProvider extends BaseProvider {
         }
 
         const url = `${this.baseUrl}/v2/stocks/${normalizedSymbol}/bars?${params.toString()}`;
-        const response = await fetch(url, { headers: this.buildHeaders() });
+        const response = await this.http.fetch(url, { headers: this.buildHeaders() });
 
         if (!response.ok) {
           if (response.status === 401) {
@@ -217,7 +214,7 @@ export class AlpacaProvider extends BaseProvider {
           }
 
           if (response.status === 403) {
-            logger.warn(
+            this.logger.warn(
               `[alpaca] 403 Forbidden for historical prices for ${normalizedSymbol}`,
             );
             return [];
@@ -276,10 +273,10 @@ export class AlpacaProvider extends BaseProvider {
   override async healthCheck(): Promise<boolean> {
     try {
       const url = `${this.baseUrl}/v2/stocks/AAPL/snapshot?feed=iex`;
-      const response = await fetch(url, { headers: this.buildHeaders() });
+      const response = await this.http.fetch(url, { headers: this.buildHeaders() });
       return response.ok;
     } catch (error) {
-      logger.error("[alpaca] Health check failed:", error);
+      this.logger.error("[alpaca] Health check failed:", error);
       return false;
     }
   }
@@ -293,3 +290,16 @@ export class AlpacaProvider extends BaseProvider {
   }
 
 }
+
+/** Free tier: 200 requests/minute (IEX feed). */
+export const alpacaDefinition: ProviderDefinition = {
+  name: "alpaca",
+  requiresKey: true,
+  credentialEnv: { apiKey: "ALPACA_API_KEY", apiSecret: "ALPACA_API_SECRET" },
+  rateLimits: { perMinute: 200 },
+  reliabilityScore: 4.0,
+  capabilities: [
+    "prices",
+  ],
+  create: (credentials, context) => new AlpacaProvider(credentials, context),
+};

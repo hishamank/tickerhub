@@ -1,4 +1,3 @@
-import { getLogger } from "../logging/index.js";
 import { ConfigurationError } from "../errors/index.js";
 /**
  * Alpha Vantage Provider
@@ -12,6 +11,11 @@ import { ConfigurationError } from "../errors/index.js";
 
 import { BaseProvider } from "./base-provider.js";
 import type {
+  ProviderContext,
+  ProviderDefinition,
+} from "./provider-definition.js";
+import type { ProviderCredentials } from "../ports/credential-provider.js";
+import type {
   QuoteData,
   DividendData,
   EarningsData,
@@ -19,8 +23,6 @@ import type {
   TechnicalIndicator,
   ForexRate,
   HistoricalPrice,
-  DataType,
-  RateLimitConfig,
 } from "../types/index.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import {
@@ -40,22 +42,9 @@ import {
   type AvGet,
 } from "./alpha-vantage-extra.js";
 
-const logger = getLogger("alpha-vantage", "provider-aggregator/providers");
 
 export class AlphaVantageProvider extends BaseProvider {
   readonly name = "alpha-vantage";
-  readonly supportedDataTypes: DataType[] = [
-    "prices",
-    "dividends",
-    "earnings",
-    "technicals",
-    "forex_rate",
-    "forex_historical",
-  ];
-  readonly rateLimit: RateLimitConfig = {
-    requestsPerMinute: 5, // Free tier limit
-    requestsPerDay: 25,
-  };
 
   private apiKey: string;
   private baseUrl = "https://www.alphavantage.co/query";
@@ -68,7 +57,7 @@ export class AlphaVantageProvider extends BaseProvider {
       ...params,
       apikey: this.apiKey,
     }).toString();
-    const response = await fetch(`${this.baseUrl}?${qs}`);
+    const response = await this.http.fetch(`${this.baseUrl}?${qs}`);
     if (!response.ok) {
       if (response.status === 429) {
         throw new ProviderError(
@@ -87,8 +76,11 @@ export class AlphaVantageProvider extends BaseProvider {
     return (await response.json()) as T;
   };
 
-  constructor(credentials: Record<string, string> | null) {
-    super();
+  constructor(
+    credentials: ProviderCredentials | null,
+    context?: Partial<ProviderContext>,
+  ) {
+    super(context);
 
     const apiKey = credentials?.api_key;
     if (!apiKey) {
@@ -108,7 +100,7 @@ export class AlphaVantageProvider extends BaseProvider {
       const normalizedSymbol = symbol.toUpperCase();
       const url = `${this.baseUrl}?function=GLOBAL_QUOTE&symbol=${normalizedSymbol}&apikey=${this.apiKey}`;
 
-      const response = await fetch(url);
+      const response = await this.http.fetch(url);
 
       if (!response.ok) {
         if (response.status === 429) {
@@ -181,7 +173,7 @@ export class AlphaVantageProvider extends BaseProvider {
       // Alpha Vantage uses CASH_FLOW endpoint which includes dividend data
       const url = `${this.baseUrl}?function=CASH_FLOW&symbol=${normalizedSymbol}&apikey=${this.apiKey}`;
 
-      const response = await fetch(url);
+      const response = await this.http.fetch(url);
 
       if (!response.ok) {
         if (response.status === 429) {
@@ -203,7 +195,7 @@ export class AlphaVantageProvider extends BaseProvider {
       // The CASH_FLOW endpoint doesn't contain individual dividend payments
       // For production, use TIME_SERIES_DAILY_ADJUSTED which requires premium
       // For now, return empty array with a warning
-      logger.warn(
+      this.logger.warn(
         `[alpha-vantage] Dividend data requires premium API access for ${normalizedSymbol}`,
       );
       return [];
@@ -225,7 +217,7 @@ export class AlphaVantageProvider extends BaseProvider {
       const normalizedSymbol = symbol.toUpperCase();
       const url = `${this.baseUrl}?function=EARNINGS&symbol=${normalizedSymbol}&apikey=${this.apiKey}`;
 
-      const response = await fetch(url);
+      const response = await this.http.fetch(url);
 
       if (!response.ok) {
         if (response.status === 429) {
@@ -317,7 +309,7 @@ export class AlphaVantageProvider extends BaseProvider {
       // - Would need to parse from news or company overview
       //
       // Recommendation: Use YahooFinanceProvider for event data
-      logger.debug(
+      this.logger.debug(
         `[alpha-vantage] Events not available for ${normalizedSymbol} - use Yahoo Finance provider instead`,
       );
       return [];
@@ -354,11 +346,29 @@ export class AlphaVantageProvider extends BaseProvider {
   override async healthCheck(): Promise<boolean> {
     try {
       const url = `${this.baseUrl}?function=GLOBAL_QUOTE&symbol=AAPL&apikey=${this.apiKey}`;
-      const response = await fetch(url);
+      const response = await this.http.fetch(url);
       return response.ok;
     } catch (error) {
-      logger.error("[alpha-vantage] Health check failed:", error);
+      this.logger.error("[alpha-vantage] Health check failed:", error);
       return false;
     }
   }
 }
+
+/** Free tier: 5 requests/minute, 25/day (cut from 500 → 100 → 25 over 2023–24). */
+export const alphaVantageDefinition: ProviderDefinition = {
+  name: "alpha-vantage",
+  requiresKey: true,
+  credentialEnv: { apiKey: "ALPHA_VANTAGE_API_KEY" },
+  rateLimits: { perMinute: 5, perDay: 25 },
+  reliabilityScore: 3.0,
+  capabilities: [
+    "prices",
+    "dividends",
+    "earnings",
+    "technicals",
+    "forex_rate",
+    "forex_historical",
+  ],
+  create: (credentials, context) => new AlphaVantageProvider(credentials, context),
+};

@@ -1,87 +1,167 @@
 /**
- * ProviderExecutor — the execution layer beneath the aggregator.
+ * ProviderExecutor — runs one provider call under the resilience policy.
  *
- * Wraps each provider call with uniform resilience (a per-provider circuit
- * breaker), records health metrics, and tracks rate-limit quotas. Extracted
- * from SmartAggregator so the aggregator stays focused on selection/fallback.
+ * Each call goes through, in order:
+ *  1. the provider's circuit breaker — an open circuit is skipped outright;
+ *  2. the rate limiter — budget is reserved before the call, so every dispatched
+ *     request counts whether it succeeds or not, and concurrent requests cannot
+ *     overshoot the quota;
+ *  3. the call itself, timed and recorded into the health monitor.
  *
- * Transient-failure recovery is handled by cross-provider fallback (and
- * stale-on-error in the SWR cache), so no per-call retry is layered on here.
+ * The result is an `ExecutionOutcome`, never a throw: the query engine decides
+ * what a failure means for the request as a whole. Failures are classified by
+ * `classifyProviderFailure` — a provider that answers "no such symbol" is
+ * healthy and has answered; only real unavailability counts against the
+ * breaker.
+ *
+ * Transient-failure recovery is cross-provider fallback (and stale-on-error in
+ * the SWR cache), so no per-call retry is layered on here.
  */
 
-import { CircuitBreaker } from "../resilience/index.js";
-import { ProviderError, ProviderErrorCode } from "../types/provider.js";
+import { CircuitBreaker, CircuitState } from "../resilience/index.js";
+import {
+  ProviderError,
+  classifyProviderFailure,
+} from "../errors/provider-error.js";
+import { silentLogger } from "../logging/index.js";
 import type { Logger } from "../ports/logger.js";
-import type { HealthMonitor } from "../health/health-monitor.js";
+import type { ProviderCredentials } from "../ports/credential-provider.js";
+import type { ProviderStatus } from "../types/provider.js";
 import type {
-  RateLimitTracker,
-  RateLimits,
-} from "../rate-limiting/tracker.js";
+  HealthMonitor,
+  ProviderAvailability,
+} from "../health/health-monitor.js";
+import type { RateLimitTracker } from "../rate-limiting/tracker.js";
 import type { ProviderMetadata } from "../config/provider-registry.js";
+
+export type ExecutionOutcome<T> =
+  /** The provider returned a value (which may still be empty). */
+  | { kind: "ok"; value: T; latencyMs: number }
+  /** The provider answered that it has nothing for this request. */
+  | { kind: "no_data"; reason: string }
+  /** The provider was not called. */
+  | { kind: "skipped"; reason: "circuit_open" | "rate_limited" }
+  /** The provider was called and could not answer. */
+  | { kind: "failed"; reason: string };
+
+export interface CircuitBreakerSettings {
+  /** Consecutive failures before a provider's circuit opens. Default: 5. */
+  failureThreshold?: number;
+  /** How long an open circuit waits before probing again. Default: 60s. */
+  resetTimeoutMs?: number;
+}
+
+export interface ProviderHealthSummary {
+  status: ProviderStatus;
+  /** Success rate over the recent window (0.0–1.0); 1.0 before any request. */
+  successRate: number;
+  avgLatency: number;
+}
+
+export interface ProviderExecutorOptions {
+  healthMonitor: HealthMonitor;
+  rateLimitTracker: RateLimitTracker;
+  logger?: Logger;
+  circuitBreaker?: CircuitBreakerSettings;
+}
+
+const AVAILABILITY_BY_STATE: Record<CircuitState, ProviderAvailability> = {
+  [CircuitState.CLOSED]: "available",
+  [CircuitState.HALF_OPEN]: "recovering",
+  [CircuitState.OPEN]: "unavailable",
+};
+
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/** Marks an "answered: no data" error so it passes the breaker as a success. */
+class NoData {
+  constructor(readonly error: unknown) {}
+}
 
 export class ProviderExecutor {
   /** One circuit breaker per provider, applied uniformly to every call. */
   private readonly circuitBreakers = new Map<string, CircuitBreaker>();
+  private readonly healthMonitor: HealthMonitor;
+  private readonly rateLimitTracker: RateLimitTracker;
+  private readonly logger: Logger;
+  private readonly breakerSettings: Required<CircuitBreakerSettings>;
 
-  constructor(
-    private readonly healthMonitor: HealthMonitor,
-    private readonly rateLimitTracker: RateLimitTracker,
-    private readonly logger: Logger,
-  ) {}
-
-  /** Per-window limits for a provider, drawn from its registry metadata. */
-  private limitsFor(meta: ProviderMetadata): RateLimits {
-    return {
-      perMinute: meta.rateLimitPerMinute,
-      perHour: meta.rateLimitPerHour,
-      perDay: meta.rateLimitPerDay,
-      perMonth: meta.rateLimitPerMonth,
+  constructor(options: ProviderExecutorOptions) {
+    this.healthMonitor = options.healthMonitor;
+    this.rateLimitTracker = options.rateLimitTracker;
+    this.logger = options.logger ?? silentLogger;
+    this.breakerSettings = {
+      failureThreshold: options.circuitBreaker?.failureThreshold ?? 5,
+      resetTimeoutMs: options.circuitBreaker?.resetTimeoutMs ?? 60_000,
     };
   }
 
-  /** True if any of the provider's quota windows is exhausted. */
-  isRateLimited(
-    credentials: Record<string, string> | null,
-    providerName: string,
-    meta: ProviderMetadata,
-  ): boolean {
-    const exhausted = this.rateLimitTracker.isExhausted(
-      credentials,
-      providerName,
-      this.limitsFor(meta),
-    );
-    if (exhausted) {
-      this.logger.debug(`Rate limit exhausted for ${providerName}, skipping`);
+  /** Run one provider call under the breaker, rate limiter, and health monitor. */
+  async execute<T>(
+    provider: ProviderMetadata,
+    credentials: ProviderCredentials | null,
+    operation: () => Promise<T>,
+  ): Promise<ExecutionOutcome<T>> {
+    const breaker = this.breakerFor(provider.name);
+    if (!breaker.allowsRequest()) {
+      return { kind: "skipped", reason: "circuit_open" };
     }
-    return exhausted;
-  }
+    if (
+      !this.rateLimitTracker.tryAcquire(
+        credentials,
+        provider.name,
+        provider.rateLimits,
+      )
+    ) {
+      this.logger.debug(`Rate limit exhausted for ${provider.name}, skipping`);
+      return { kind: "skipped", reason: "rate_limited" };
+    }
 
-  /** Record a consumed request against the provider's quota. */
-  recordRateLimit(
-    credentials: Record<string, string> | null,
-    providerName: string,
-    meta: ProviderMetadata,
-  ): void {
-    this.rateLimitTracker.record(
-      credentials,
-      providerName,
-      this.limitsFor(meta),
-    );
+    const startedAt = Date.now();
+    try {
+      // A "no data" answer must reach the breaker as a success: the provider
+      // is healthy, and a half-open probe that gets one should close it.
+      const result = await breaker.execute<T | NoData>(async () => {
+        try {
+          return await operation();
+        } catch (error) {
+          if (classifyProviderFailure(error) === "no_data") {
+            return new NoData(error);
+          }
+          throw error;
+        }
+      });
+
+      this.recordHealth(provider.name, startedAt, true);
+      if (result instanceof NoData) {
+        return { kind: "no_data", reason: errorMessage(result.error) };
+      }
+      return { kind: "ok", value: result, latencyMs: Date.now() - startedAt };
+    } catch (error) {
+      const reason = errorMessage(error);
+      this.recordHealth(provider.name, startedAt, false, reason);
+
+      if (classifyProviderFailure(error) === "rate_limited") {
+        this.rateLimitTracker.penalize(
+          credentials,
+          provider.name,
+          error instanceof ProviderError ? error.retryAfter : undefined,
+        );
+      }
+      return { kind: "failed", reason };
+    }
   }
 
   /** Current health snapshot for a provider. */
-  getProviderHealth(providerId: string): {
-    status: "enabled" | "degraded" | "disabled";
-    successRate: number;
-    avgLatency: number;
-  } {
-    const metrics = this.healthMonitor.getMetrics(providerId);
+  getProviderHealth(providerName: string): ProviderHealthSummary {
+    const metrics = this.healthMonitor.getMetrics(providerName);
     if (!metrics) {
       return { status: "enabled", successRate: 1.0, avgLatency: 0 };
     }
     return {
       status: metrics.status,
-      successRate: this.healthMonitor.getSuccessRate(providerId) || 1.0,
+      successRate: this.healthMonitor.getSuccessRate(providerName) ?? 1.0,
       avgLatency: metrics.avgLatencyMs,
     };
   }
@@ -90,52 +170,41 @@ export class ProviderExecutor {
     this.rateLimitTracker.reset();
   }
 
+  private recordHealth(
+    providerName: string,
+    startedAt: number,
+    success: boolean,
+    error?: string,
+  ): void {
+    this.healthMonitor.recordRequest(providerName, {
+      success,
+      latencyMs: Date.now() - startedAt,
+      timestamp: new Date(),
+      ...(error !== undefined && { error }),
+    });
+  }
+
   /**
-   * Get (or lazily create) the circuit breaker for a provider. Rate-limit
-   * errors are excluded from tripping the breaker — they indicate quota, not a
-   * failing provider.
+   * Get (or lazily create) the circuit breaker for a provider. Only real
+   * unavailability trips it — quota exhaustion is not a failing provider — and
+   * its state transitions drive the provider's health status.
    */
-  private getBreaker(providerName: string): CircuitBreaker {
+  private breakerFor(providerName: string): CircuitBreaker {
     let breaker = this.circuitBreakers.get(providerName);
     if (!breaker) {
       breaker = new CircuitBreaker({
         name: providerName,
-        failureThreshold: 5,
-        resetTimeoutMs: 60_000,
+        ...this.breakerSettings,
         logger: this.logger,
-        isFailure: (error) =>
-          !(
-            error instanceof ProviderError &&
-            error.code === ProviderErrorCode.RATE_LIMIT_EXCEEDED
+        isFailure: (error) => classifyProviderFailure(error) === "unavailable",
+        onStateChange: (state) =>
+          this.healthMonitor.setAvailability(
+            providerName,
+            AVAILABILITY_BY_STATE[state],
           ),
       });
       this.circuitBreakers.set(providerName, breaker);
     }
     return breaker;
-  }
-
-  /** Execute a provider operation through its breaker, recording health. */
-  async execute<T>(
-    providerName: string,
-    operation: () => Promise<T>,
-  ): Promise<T> {
-    const startTime = Date.now();
-    try {
-      const result = await this.getBreaker(providerName).execute(operation);
-      this.healthMonitor.recordRequest(providerName, {
-        success: true,
-        latencyMs: Date.now() - startTime,
-        timestamp: new Date(),
-      });
-      return result;
-    } catch (error) {
-      this.healthMonitor.recordRequest(providerName, {
-        success: false,
-        latencyMs: Date.now() - startTime,
-        timestamp: new Date(),
-        error: error instanceof Error ? error.message : String(error),
-      });
-      throw error;
-    }
   }
 }

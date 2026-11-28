@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { SwrCache } from "./swr-cache.js";
 import { InMemoryCache } from "../adapters/cache/in-memory-cache.js";
+import type { Cache } from "../ports/cache.js";
 
 const OPTS = { staleAfter: 10, maxAge: 60 }; // seconds
 
@@ -74,9 +75,9 @@ describe("SwrCache", () => {
     );
   });
 
-  it("re-throws on fetch error once the cached entry has expired", async () => {
-    // The cache backend evicts at maxAge (== the SWR expiry), so past maxAge
-    // there is no stale entry to fall back to and the error propagates.
+  it("serves an expired entry, flagged stale, when the refetch fails", async () => {
+    // Past maxAge the entry must be refetched, but it is retained as an
+    // outage fallback (staleIfError, default = maxAge).
     vi.useFakeTimers();
     let fail = false;
     const fetcher = vi.fn(async () => {
@@ -86,7 +87,28 @@ describe("SwrCache", () => {
     await swr.get("getQuote", ["AAPL"], fetcher, OPTS);
 
     fail = true;
-    vi.advanceTimersByTime(61_000); // past maxAge → entry evicted → fetch fails
+    vi.advanceTimersByTime(61_000); // past maxAge, within the retention window
+    const res = await swr.get("getQuote", ["AAPL"], fetcher, OPTS);
+
+    expect(fetcher).toHaveBeenCalledTimes(2); // a refetch was attempted first
+    expect(res.data).toEqual({ price: 1 });
+    expect(res.metadata).toMatchObject({ source: "cache", stale: true });
+    expect(res.metadata.warnings).toEqual([
+      "Refresh failed; served the last cached value",
+    ]);
+  });
+
+  it("re-throws on fetch error once the retention window has passed", async () => {
+    vi.useFakeTimers();
+    let fail = false;
+    const fetcher = vi.fn(async () => {
+      if (fail) throw new Error("boom");
+      return { price: 1 };
+    });
+    await swr.get("getQuote", ["AAPL"], fetcher, OPTS);
+
+    fail = true;
+    vi.advanceTimersByTime(121_000); // past maxAge + staleIfError → evicted
     await expect(swr.get("getQuote", ["AAPL"], fetcher, OPTS)).rejects.toThrow(
       "boom",
     );
@@ -111,5 +133,146 @@ describe("SwrCache", () => {
     await swr.invalidateSymbol("AAPL");
     await swr.get("getQuote", ["AAPL"], fetcher, OPTS);
     expect(fetcher).toHaveBeenCalledTimes(2); // cache cleared → re-fetch
+  });
+
+  it("a forced refresh joins a refresh already in flight", async () => {
+    let resolve!: (v: { price: number }) => void;
+    const fetcher = vi.fn(
+      () => new Promise<{ price: number }>((r) => (resolve = r)),
+    );
+    const first = swr.get("getQuote", ["AAPL"], fetcher, OPTS);
+    await new Promise((r) => setTimeout(r, 0));
+    const forced = swr.get("getQuote", ["AAPL"], fetcher, {
+      ...OPTS,
+      forceRefresh: true,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    resolve({ price: 3 });
+    expect((await first).data).toEqual({ price: 3 });
+    expect((await forced).data).toEqual({ price: 3 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not write a result that is not cacheable", async () => {
+    const loader = vi.fn(async () => ({
+      data: null,
+      cacheable: false,
+      warnings: ["nobody answered"],
+    }));
+    const first = await swr.load("getQuote", ["AAPL"], loader, OPTS);
+    expect(first.metadata).toMatchObject({
+      source: "provider",
+      cached: false,
+      warnings: ["nobody answered"],
+    });
+    await swr.load("getQuote", ["AAPL"], loader, OPTS);
+    expect(loader).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a good stale entry when a background refresh is not cacheable", async () => {
+    vi.useFakeTimers();
+    let down = false;
+    const loader = vi.fn(async () =>
+      down
+        ? { data: null as { price: number } | null, cacheable: false }
+        : { data: { price: 1 }, provider: "finnhub" },
+    );
+    await swr.load("getQuote", ["AAPL"], loader, OPTS);
+
+    down = true;
+    vi.advanceTimersByTime(11_000); // stale → background refresh, which fails
+    await swr.load("getQuote", ["AAPL"], loader, OPTS);
+    await swr.drain();
+
+    const res = await swr.load("getQuote", ["AAPL"], loader, OPTS);
+    expect(res.data).toEqual({ price: 1 }); // not overwritten by the outage
+    expect(res.metadata.servedBy).toBe("finnhub");
+  });
+
+  it("round-trips Dates through a serializing cache backend", async () => {
+    // Redis/SQLite store JSON; without the date codec every Date would come
+    // back as a string and break the declared types.
+    const json = new Map<string, string>();
+    const serializing: Cache = {
+      get: async <T>(key: string) =>
+        json.has(key) ? (JSON.parse(json.get(key)!) as T) : null,
+      set: async (key, value) => void json.set(key, JSON.stringify(value)),
+      deletePattern: async () => 0,
+    };
+    const durable = new SwrCache(serializing);
+    const value = { timestamp: new Date("2026-01-02T03:04:05Z"), nested: [{ at: new Date(0) }] };
+
+    await durable.get("getQuote", ["AAPL"], async () => value, OPTS);
+    const hit = await durable.get("getQuote", ["AAPL"], async () => value, OPTS);
+
+    expect(hit.metadata.source).toBe("cache");
+    expect(hit.data.timestamp).toBeInstanceOf(Date);
+    expect(hit.data).toEqual(value);
+  });
+
+  it("isolates cached data from caller mutation", async () => {
+    const fetcher = async () => ({ items: [1, 2, 3] });
+    const first = await swr.get("getQuote", ["AAPL"], fetcher, OPTS);
+    first.data.items.push(4);
+    const hit = await swr.get("getQuote", ["AAPL"], fetcher, OPTS);
+    expect(hit.data.items).toEqual([1, 2, 3]);
+  });
+
+  it("survives a failing cache backend", async () => {
+    const broken: Cache = {
+      get: async () => {
+        throw new Error("cache down");
+      },
+      set: async () => {
+        throw new Error("cache down");
+      },
+      deletePattern: async () => 0,
+    };
+    const res = await new SwrCache(broken).get(
+      "getQuote",
+      ["AAPL"],
+      async () => ({ price: 1 }),
+      OPTS,
+    );
+    expect(res.data).toEqual({ price: 1 });
+    expect(res.metadata.source).toBe("provider");
+  });
+
+  it("drain resolves once background refreshes have written", async () => {
+    vi.useFakeTimers();
+    let value = 1;
+    const fetcher = vi.fn(async () => ({ price: value }));
+    await swr.get("getQuote", ["AAPL"], fetcher, OPTS);
+    value = 2;
+    vi.advanceTimersByTime(11_000);
+    await swr.get("getQuote", ["AAPL"], fetcher, OPTS); // kicks off refresh
+
+    await swr.drain();
+
+    const res = await swr.get("getQuote", ["AAPL"], fetcher, OPTS);
+    expect(res.data).toEqual({ price: 2 });
+    expect(res.metadata.stale).toBe(false);
+  });
+
+  it("applies per-operation TTL overrides from its options", async () => {
+    vi.useFakeTimers();
+    const tuned = new SwrCache(cache, {
+      ttl: { getQuote: { staleAfter: 1, maxAge: 1000 } },
+    });
+    const fetcher = vi.fn(async () => ({ price: 1 }));
+    await tuned.get("getQuote", ["AAPL"], fetcher);
+    vi.advanceTimersByTime(2_000); // fresh for 60s by default; stale after 1s here
+    const res = await tuned.get("getQuote", ["AAPL"], fetcher);
+    expect(res.metadata.stale).toBe(true);
+  });
+
+  it("tracks hit/miss statistics", async () => {
+    const fetcher = async () => ({ price: 1 });
+    expect(await swr.getStats()).toMatchObject({ hitRate: 0, missRate: 0 });
+    await swr.get("getQuote", ["AAPL"], fetcher, OPTS);
+    await swr.get("getQuote", ["AAPL"], fetcher, OPTS);
+    expect(await swr.getStats()).toMatchObject({ hitRate: 0.5, missRate: 0.5 });
+    swr.resetStats();
+    expect(await swr.getStats()).toMatchObject({ hitRate: 0, missRate: 0 });
   });
 });

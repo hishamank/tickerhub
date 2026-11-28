@@ -13,7 +13,7 @@
  * ```
  */
 
-export const VERSION = "0.2.0";
+export { VERSION } from "./version.js";
 
 // === Composition root ===
 export {
@@ -22,21 +22,34 @@ export {
   type Aggregator,
 } from "./factory.js";
 
-// === Service & aggregator ===
+// === Service ===
 export { ProviderAggregatorService } from "./services/provider-aggregator.service.js";
 export { CryptoService } from "./services/crypto.service.js";
 export { ForexService } from "./services/forex.service.js";
+export type { CachedQueryOptions } from "./services/cached-query.js";
+
+// === Aggregation core ===
 export {
   SmartAggregator,
   type SmartAggregatorDeps,
-} from "./aggregator/smart-aggregator.js";
-export { CryptoAggregator } from "./aggregator/crypto-aggregator.js";
-export { ForexAggregator } from "./aggregator/forex-aggregator.js";
-export { ProviderQueryEngine } from "./aggregator/provider-query-engine.js";
-export {
+  CryptoAggregator,
+  ForexAggregator,
+  ProviderQueryEngine,
+  capability,
+  type ProviderAttempt,
+  type ProviderQueryEngineOptions,
+  type ProviderSelector,
+  type QueryResult,
+  ProviderExecutor,
+  type CircuitBreakerSettings,
+  type ExecutionOutcome,
+  type ProviderExecutorOptions,
+  type ProviderHealthSummary,
+  ProviderPool,
+  type ProviderPoolOptions,
   enrichWithCurrencyInfo,
-  executeWithAdrFallback,
-} from "./aggregator/adr-fallback.js";
+  withAdrFallback,
+} from "./aggregator/index.js";
 
 // === Ports (interfaces) ===
 export type {
@@ -57,9 +70,12 @@ export type {
 export {
   ConsoleLogger,
   createConsoleLogger,
+  type ConsoleLoggerOptions,
+  type LogLevel,
   NoopLogger,
   noopLogger,
   InMemoryCache,
+  type InMemoryCacheOptions,
   EnvCredentialProvider,
   type EnvRecord,
   ConfigCredentialProvider,
@@ -71,18 +87,30 @@ export {
   InMemoryRateLimitStore,
 } from "./adapters/index.js";
 
-// === Logging seam ===
+// === Logging ===
+export { silentLogger, type LoggerFactory } from "./logging/index.js";
+
+// === HTTP ===
 export {
-  getLogger,
-  setLoggerFactory,
-  resetLoggerFactory,
-  type LoggerFactory,
-} from "./logging/index.js";
+  createHttpClient,
+  DEFAULT_HTTP_TIMEOUT_MS,
+  type HttpClient,
+  type HttpClientOptions,
+} from "./http/http-client.js";
 
 // === Cache ===
-export { SwrCache } from "./cache/swr-cache.js";
-export { generateCacheKey, parseCacheKey } from "./cache/key-generator.js";
-export { getTTL, setTTL, TTL_CONFIG } from "./cache/ttl-config.js";
+export {
+  SwrCache,
+  type SwrCacheOptions,
+  generateCacheKey,
+  parseCacheKey,
+  CACHE_KEY_PREFIX,
+  getTTL,
+  TTL_CONFIG,
+  DEFAULT_TTL,
+  type OperationName,
+  type TtlOverrides,
+} from "./cache/index.js";
 
 // === Providers ===
 export {
@@ -100,54 +128,46 @@ export {
   CoinGeckoProvider,
   TradierProvider,
 } from "./providers/index.js";
-export { ProviderFactory } from "./providers/provider-factory.js";
+export {
+  BUILTIN_PROVIDER_DEFINITIONS,
+  mergeProviderDefinitions,
+  credentialEnvMapping,
+} from "./providers/catalog.js";
+export type {
+  ProviderContext,
+  ProviderCredentialEnv,
+  ProviderDefinition,
+} from "./providers/provider-definition.js";
 
 // === Config / registry ===
 export {
   ProviderRegistry,
   type ProviderMetadata,
-} from "./config/provider-registry.js";
-export {
+  type ProviderRegistryOptions,
   getProviderPriority,
   DEFAULT_PROVIDER_PRIORITIES,
-  PROVIDER_RELIABILITY_SCORES,
-  BUILTIN_PROVIDERS,
-} from "./config/default-priorities.js";
+} from "./config/index.js";
 
 // === Health ===
 export {
   HealthMonitor,
   type HealthMetrics,
+  type HealthMonitorOptions,
+  type ProviderAvailability,
   type RequestResult,
-} from "./health/health-monitor.js";
-export {
   HealthMetricsQuery,
   type ProviderHealthMetrics,
   type ProviderRateLimitStatus,
   type ProviderErrorInfo,
-} from "./health/health-metrics-query.js";
-export {
-  FailureDetector,
-  DEFAULT_THRESHOLDS,
-  type FailureThresholds,
-} from "./health/failure-detector.js";
-export {
-  RecoveryManager,
-  DEFAULT_RECOVERY_CONFIG,
-  type DisabledProvider,
-  type RecoveryConfig,
-} from "./health/recovery-manager.js";
-export { flushHealthMetrics } from "./health/flush.js";
+  flushHealthMetrics,
+} from "./health/index.js";
 export { ProviderHealthRepository } from "./repositories/provider-health-repository.js";
 
 // === Rate limiting ===
 export {
   RateLimitTracker,
-  getRateLimitTracker,
-  resetRateLimitTracker,
-  type RateLimits,
   type RemainingBudget,
-} from "./rate-limiting/tracker.js";
+} from "./rate-limiting/index.js";
 
 // === Resilience ===
 export {
@@ -175,19 +195,20 @@ export {
   ValidationError,
   ConfigurationError,
   AggregatorError,
+  ProviderError,
+  ProviderErrorCode,
+  classifyProviderFailure,
+  type ProviderFailureKind,
 } from "./errors/index.js";
 
 // === Types ===
 export type {
   DataType,
-  RateLimitConfig,
+  RateLimits,
   ProviderStatus,
-  HealthStatus,
   MarketDataProvider,
-  MarketDataRequest,
   ResponseMetadata,
   MarketDataResponse,
-  ProviderCapability,
   QuoteData,
   DividendData,
   EarningsData,
@@ -208,12 +229,10 @@ export type {
   ForexRate,
   MacroIndicatorData,
   CacheEntry,
+  LoadResult,
   SwrOptions,
   TTLConfig,
   CacheStats,
-  ProviderConfig,
-  ProviderPriorityConfig,
-  ProviderReliabilityScores,
 } from "./types/index.js";
-export { ProviderErrorCode, ProviderError } from "./types/provider.js";
+export { SYSTEM_USER } from "./types/provider.js";
 export { MacroIndicatorDataSchema } from "./types/macro.js";

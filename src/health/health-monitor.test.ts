@@ -57,13 +57,45 @@ describe("HealthMonitor", () => {
     expect(hm.getSuccessRate("p")).toBe(0.5);
   });
 
-  it("updateStatus + isHealthy reflect disabled state", () => {
+  it("availability drives status: unavailable is disabled, recovering is degraded", () => {
     const hm = new HealthMonitor();
     hm.recordRequest("p", ok());
-    hm.updateStatus("p", "disabled");
+    hm.setAvailability("p", "unavailable");
+    expect(hm.getMetrics("p")?.status).toBe("disabled");
     expect(hm.isHealthy("p")).toBe(false);
-    hm.updateStatus("p", "degraded");
+
+    hm.setAvailability("p", "recovering");
+    expect(hm.getMetrics("p")?.status).toBe("degraded");
     expect(hm.isHealthy("p")).toBe(true);
+
+    hm.setAvailability("p", "available");
+    expect(hm.getMetrics("p")?.status).toBe("enabled");
+  });
+
+  it("stays disabled while unavailable, whatever the window says", () => {
+    const hm = new HealthMonitor();
+    hm.setAvailability("p", "unavailable");
+    for (let i = 0; i < 10; i++) hm.recordRequest("p", ok());
+    expect(hm.getMetrics("p")?.status).toBe("disabled");
+  });
+
+  it("marks an available provider degraded above the failure-rate threshold", () => {
+    const hm = new HealthMonitor();
+    // 2 failures in 5 requests = 40% > the 30% default.
+    for (const result of [ok(), fail(), ok(), fail(), ok()]) {
+      hm.recordRequest("p", result);
+    }
+    expect(hm.getMetrics("p")?.status).toBe("degraded");
+    // Recovers as successes push the failures out of the window.
+    for (let i = 0; i < 10; i++) hm.recordRequest("p", ok());
+    expect(hm.getMetrics("p")?.status).toBe("enabled");
+  });
+
+  it("does not judge the failure rate on too few requests", () => {
+    const hm = new HealthMonitor();
+    hm.recordRequest("p", fail());
+    hm.recordRequest("p", fail());
+    expect(hm.getMetrics("p")?.status).toBe("enabled");
   });
 
   it("reset clears a provider's metrics", () => {

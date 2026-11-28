@@ -1,6 +1,11 @@
 import { ConfigurationError } from "../errors/index.js";
 import { BaseProvider } from "./base-provider.js";
-import type { DataType, QuoteData, RateLimitConfig } from "../types/index.js";
+import type {
+  ProviderContext,
+  ProviderDefinition,
+} from "./provider-definition.js";
+import type { ProviderCredentials } from "../ports/credential-provider.js";
+import type { QuoteData } from "../types/index.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import { QuoteDataSchema, validateData } from "../types/validation.js";
 
@@ -27,18 +32,15 @@ interface MarketstackLatestResponse extends MarketstackErrorPayload {
 
 export class MarketstackProvider extends BaseProvider {
   readonly name = "marketstack";
-  readonly supportedDataTypes: DataType[] = ["prices"];
-  readonly rateLimit: RateLimitConfig = {
-    requestsPerDay: 3,
-    monthlyLimit: 100,
-    burstLimit: 1,
-  };
 
   private readonly apiKey: string;
   private readonly baseUrl = "http://api.marketstack.com";
 
-  constructor(credentials: Record<string, string> | null) {
-    super();
+  constructor(
+    credentials: ProviderCredentials | null,
+    context?: Partial<ProviderContext>,
+  ) {
+    super(context);
 
     const apiKey = credentials?.api_key;
     if (!apiKey) {
@@ -58,7 +60,7 @@ export class MarketstackProvider extends BaseProvider {
     url.searchParams.set("limit", "1");
 
     try {
-      const response = await fetch(url);
+      const response = await this.http.fetch(url);
 
       if (!response.ok) {
         throw this.mapHttpError(response.status);
@@ -170,3 +172,16 @@ export class MarketstackProvider extends BaseProvider {
     );
   }
 }
+
+/** Free tier: 100 requests/month, end-of-day data only. */
+export const marketstackDefinition: ProviderDefinition = {
+  name: "marketstack",
+  requiresKey: true,
+  credentialEnv: { apiKey: "MARKETSTACK_API_KEY" },
+  rateLimits: { perMonth: 100 },
+  reliabilityScore: 2.5,
+  capabilities: [
+    "prices",
+  ],
+  create: (credentials, context) => new MarketstackProvider(credentials, context),
+};

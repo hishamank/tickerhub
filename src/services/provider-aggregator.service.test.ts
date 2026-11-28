@@ -3,17 +3,15 @@ import { ProviderAggregatorService } from "./provider-aggregator.service.js";
 import { SwrCache } from "../cache/swr-cache.js";
 import { InMemoryCache } from "../adapters/cache/in-memory-cache.js";
 import type { SmartAggregator } from "../aggregator/smart-aggregator.js";
-import type { QuoteData, DividendData } from "../types/index.js";
+import type { QuoteData } from "../types/index.js";
+import { answered, quote, unanswered } from "../__tests__/helpers.js";
 
 function build(overrides: Partial<SmartAggregator> = {}) {
   const aggregator = {
-    fetchQuote: vi.fn(async (): Promise<QuoteData | null> => ({
-      symbol: "AAPL",
-      price: 1,
-      timestamp: new Date(0),
-      currency: "USD",
-    })),
-    fetchDividends: vi.fn(async (): Promise<DividendData[]> => []),
+    fetchQuote: vi.fn(async () =>
+      answered<QuoteData | null>(quote(1), "yahoo-finance"),
+    ),
+    fetchDividends: vi.fn(async () => answered([])),
     getProviderHealth: vi.fn(() => ({
       status: "enabled" as const,
       successRate: 1,
@@ -24,7 +22,11 @@ function build(overrides: Partial<SmartAggregator> = {}) {
     ...overrides,
   } as unknown as SmartAggregator;
   const cache = new SwrCache(new InMemoryCache());
-  return { service: new ProviderAggregatorService(aggregator, cache), aggregator };
+  return {
+    service: new ProviderAggregatorService(aggregator, cache),
+    aggregator,
+    cache,
+  };
 }
 
 describe("ProviderAggregatorService", () => {
@@ -39,11 +41,113 @@ describe("ProviderAggregatorService", () => {
     expect(aggregator.fetchQuote).toHaveBeenCalledTimes(1);
   });
 
+  it("reports which provider served the data, including on cache hits", async () => {
+    const { service } = build();
+    const fresh = await service.getQuote("AAPL");
+    expect(fresh.metadata.servedBy).toBe("yahoo-finance");
+
+    const cached = await service.getQuote("AAPL");
+    expect(cached.metadata.source).toBe("cache");
+    expect(cached.metadata.servedBy).toBe("yahoo-finance");
+  });
+
+  it("shares a cache entry across symbol casing", async () => {
+    const { service, aggregator } = build();
+    await service.getQuote("aapl");
+    await service.getQuote("AAPL");
+    expect(aggregator.fetchQuote).toHaveBeenCalledTimes(1);
+  });
+
   it("forceRefresh bypasses the cache", async () => {
     const { service, aggregator } = build();
     await service.getQuote("AAPL");
     await service.getQuote("AAPL", "system", { forceRefresh: true });
     expect(aggregator.fetchQuote).toHaveBeenCalledTimes(2);
+  });
+
+  it("caches a definitive 'no data' answer", async () => {
+    const fetchQuote = vi.fn(async () => answered<QuoteData | null>(null));
+    const { service } = build({ fetchQuote } as Partial<SmartAggregator>);
+
+    expect((await service.getQuote("ZZZZ")).data).toBeNull();
+    const second = await service.getQuote("ZZZZ");
+
+    expect(second.metadata.source).toBe("cache");
+    expect(second.metadata.warnings).toBeUndefined();
+    expect(fetchQuote).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not cache an outage, and says why there is no data", async () => {
+    const fetchQuote = vi.fn(async () =>
+      unanswered<QuoteData | null>(null, [
+        { provider: "finnhub", outcome: "skipped", reason: "missing_credentials" },
+        { provider: "yahoo-finance", outcome: "failed", reason: "fetch failed" },
+      ]),
+    );
+    const { service } = build({ fetchQuote } as Partial<SmartAggregator>);
+
+    const first = await service.getQuote("AAPL");
+    expect(first.data).toBeNull();
+    expect(first.metadata.cached).toBe(false);
+    expect(first.metadata.warnings?.[0]).toBe(
+      "No provider answered: finnhub (skipped: missing_credentials), " +
+        "yahoo-finance (failed: fetch failed)",
+    );
+
+    await service.getQuote("AAPL");
+    expect(fetchQuote).toHaveBeenCalledTimes(2); // retried, not served from cache
+  });
+
+  it("serves the last good value when providers go down after it expired", async () => {
+    vi.useFakeTimers();
+    try {
+      let down = false;
+      const fetchQuote = vi.fn(async () =>
+        down
+          ? unanswered<QuoteData | null>(null)
+          : answered<QuoteData | null>(quote(99), "finnhub"),
+      );
+      const { service } = build({ fetchQuote } as Partial<SmartAggregator>);
+
+      await service.getQuote("AAPL");
+      down = true;
+      vi.advanceTimersByTime(6 * 60_000); // past the 5-minute maxAge
+
+      const response = await service.getQuote("AAPL");
+      expect(response.data?.price).toBe(99);
+      expect(response.metadata).toMatchObject({
+        source: "cache",
+        stale: true,
+        servedBy: "finnhub",
+      });
+      expect(response.metadata.warnings?.join(" ")).toContain(
+        "served the last cached value",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("getBatchQuotes returns the symbols that have a quote, keyed uppercase", async () => {
+    const fetchQuote = vi.fn(async (symbol: string) =>
+      answered<QuoteData | null>(symbol === "ZZZZ" ? null : quote(1, symbol)),
+    );
+    const { service } = build({ fetchQuote } as Partial<SmartAggregator>);
+
+    const quotes = await service.getBatchQuotes(["aapl", "ZZZZ", "MSFT"]);
+
+    expect([...quotes.keys()].sort()).toEqual(["AAPL", "MSFT"]);
+  });
+
+  it("applies the dividend limit and keys the cache on it", async () => {
+    const fetchDividends = vi.fn(async () => answered([]));
+    const { service } = build({ fetchDividends } as Partial<SmartAggregator>);
+
+    await service.getDividends("AAPL");
+    await service.getDividends("AAPL", "system", { limit: 5 });
+
+    expect(fetchDividends).toHaveBeenNthCalledWith(1, "AAPL", "system", 20);
+    expect(fetchDividends).toHaveBeenNthCalledWith(2, "AAPL", "system", 5);
   });
 
   it("invalidateSymbol clears cached data", async () => {
@@ -54,9 +158,22 @@ describe("ProviderAggregatorService", () => {
     expect(aggregator.fetchQuote).toHaveBeenCalledTimes(2);
   });
 
+  it("invalidateOperation clears one operation for a symbol", async () => {
+    const { service, aggregator } = build();
+    await service.getQuote("AAPL");
+    await service.getDividends("AAPL");
+    await service.invalidateOperation("getQuote", "aapl");
+    await service.getQuote("AAPL");
+    await service.getDividends("AAPL");
+    expect(aggregator.fetchQuote).toHaveBeenCalledTimes(2);
+    expect(aggregator.fetchDividends).toHaveBeenCalledTimes(1);
+  });
+
   it("exposes a crypto namespace that aggregates and caches", async () => {
     const crypto = {
-      fetchMarkets: vi.fn(async () => [{ symbol: "BTC", price: 42500, rank: 1 }]),
+      fetchMarkets: vi.fn(async () =>
+        answered([{ symbol: "BTC", price: 42500, rank: 1 }], "coingecko"),
+      ),
     };
     const { service } = build({
       crypto,
@@ -73,12 +190,9 @@ describe("ProviderAggregatorService", () => {
 
   it("exposes a forex namespace that aggregates and caches", async () => {
     const forex = {
-      fetchRate: vi.fn(async () => ({
-        from: "EUR",
-        to: "USD",
-        rate: 1.085,
-        timestamp: new Date(0),
-      })),
+      fetchRate: vi.fn(async () =>
+        answered({ from: "EUR", to: "USD", rate: 1.085, timestamp: new Date(0) }),
+      ),
     };
     const { service } = build({ forex } as unknown as Partial<SmartAggregator>);
 

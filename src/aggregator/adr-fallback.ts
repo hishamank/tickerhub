@@ -1,20 +1,17 @@
 /**
  * ADR Fallback and Currency Enrichment
  *
- * Handles international ticker → ADR mapping fallback when primary
- * provider lookups fail. Also enriches quote data with native currency
- * information for international stocks.
+ * Equity-specific routing policy for international tickers: when a symbol
+ * yields nothing under its own name, retry under its mapped US ADR ticker, and
+ * annotate quotes with the listing's native currency.
  */
 
 import { Decimal } from "decimal.js";
-import { getLogger } from "../logging/index.js";
+import type { Logger } from "../ports/logger.js";
+import { silentLogger } from "../logging/index.js";
 import { resolveTickerMapping, needsFxConversion } from "../symbols/index.js";
 import type { QuoteData } from "../types/index.js";
-
-const logger = getLogger(
-  "adr-fallback",
-  "packages/provider-aggregator/aggregator",
-);
+import { hasData, type QueryResult } from "./provider-query-engine.js";
 
 /**
  * Enrich a quote with native currency info for international stocks.
@@ -38,14 +35,12 @@ export function enrichWithCurrencyInfo(
   const quoteCurrency = quote.currency ?? nativeCurrency;
   if (quoteCurrency !== "USD" && needsFxConversion(quoteCurrency)) {
     let nativePrice = quote.price;
-
     if (
       originalSymbol.toUpperCase().endsWith(".L") &&
       quoteCurrency.toUpperCase() === "GBP"
     ) {
       nativePrice = new Decimal(nativePrice).div(100).toNumber();
     }
-
     return { ...quote, nativePrice, nativeCurrency: quoteCurrency };
   }
 
@@ -53,40 +48,34 @@ export function enrichWithCurrencyInfo(
 }
 
 /**
- * Execute a fetch with ADR ticker fallback.
- * If the primary lookup returns empty, tries the mapped ADR ticker.
+ * Run a symbol query, retrying under the mapped ADR ticker if the primary
+ * symbol yields no data. A result found via the ADR is re-labelled with the
+ * requested symbol and its listing's currency/exchange.
  */
-export async function executeWithAdrFallback<T>(
+export async function withAdrFallback<T>(
   symbol: string,
-  userId: string,
-  execute: (sym: string, uid: string) => Promise<T>,
-  isEmpty: (result: T) => boolean,
-  emptyValue: T,
-): Promise<T> {
-  try {
-    const result = await execute(symbol, userId);
-    if (result != null && !isEmpty(result)) {
-      return result;
-    }
-  } catch (error) {
-    logger.warn(`All providers failed for ${symbol}:`, error);
-  }
+  run: (symbol: string) => Promise<QueryResult<T>>,
+  logger: Logger = silentLogger,
+): Promise<QueryResult<T>> {
+  const primary = await run(symbol);
+  if (hasData(primary.data)) return primary;
 
   const mapping = resolveTickerMapping(symbol);
-  if (mapping.isMapped && mapping.resolved !== symbol) {
-    logger.info(`Trying ADR mapping: ${symbol} → ${mapping.resolved}`);
-    try {
-      const adrResult = await execute(mapping.resolved, userId);
-      if (adrResult != null && !isEmpty(adrResult)) {
-        return remapSymbol(adrResult, symbol);
-      }
-    } catch (error) {
-      logger.warn(`ADR fallback failed for ${mapping.resolved}:`, error);
-    }
-  }
+  if (!mapping.isMapped || mapping.resolved === symbol) return primary;
 
-  logger.error(`All providers failed to fetch data for ${symbol}`);
-  return emptyValue;
+  logger.info(`Trying ADR mapping: ${symbol} → ${mapping.resolved}`);
+  const adr = await run(mapping.resolved);
+  const attempts = [...primary.attempts, ...adr.attempts];
+
+  if (hasData(adr.data)) {
+    return { ...adr, data: remapSymbol(adr.data, symbol), attempts };
+  }
+  return {
+    data: primary.data,
+    provider: null,
+    answered: primary.answered || adr.answered,
+    attempts,
+  };
 }
 
 function remapSymbol<T>(data: T, originalSymbol: string): T {

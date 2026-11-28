@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { AlpacaProvider } from "../alpaca.js";
+import { AlpacaProvider, alpacaDefinition } from "../alpaca.js";
 
 describe("AlpacaProvider", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
@@ -29,7 +29,7 @@ describe("AlpacaProvider", () => {
     it("should create instance with valid credentials", () => {
       const provider = new AlpacaProvider(validCredentials);
       expect(provider.name).toBe("alpaca");
-      expect(provider.supportedDataTypes).toEqual(["prices"]);
+      expect(alpacaDefinition.capabilities).toEqual(["prices"]);
     });
 
     it("should throw when api_key is missing", () => {

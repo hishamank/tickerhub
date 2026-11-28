@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { TiingoProvider } from "../tiingo.js";
+import { TiingoProvider, tiingoDefinition } from "../tiingo.js";
 
 const creds = { api_key: "test-key" };
 
@@ -22,7 +22,7 @@ describe("TiingoProvider", () => {
   it("exposes correct metadata", () => {
     const p = new TiingoProvider(creds);
     expect(p.name).toBe("tiingo");
-    expect(p.supportedDataTypes).toEqual(["prices", "dividends"]);
+    expect(tiingoDefinition.capabilities).toEqual(["prices", "dividends"]);
   });
 
   it("fetches and maps the latest quote", async () => {

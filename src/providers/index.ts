@@ -13,7 +13,7 @@ export { AlphaVantageProvider } from "./alpha-vantage.js";
 export { TiingoProvider } from "./tiingo.js";
 export { TradierProvider } from "./tradier.js";
 export { MarketstackProvider } from "./marketstack.js";
-export { CoinGeckoProvider, coingeckoProvider } from "./coingecko.js";
+export { CoinGeckoProvider } from "./coingecko.js";
 export { TwelveDataProvider } from "./twelve-data.js";
 export { AlpacaProvider } from "./alpaca.js";
 export { NasdaqDataLinkProvider } from "./nasdaq-data-link.js";
