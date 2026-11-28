@@ -3,8 +3,9 @@
  *
  * The `code` is the contract the aggregation core routes on: it decides whether
  * a failure means "this provider has no data for the request" (an answer),
- * "the quota is spent" (back off, don't blame the provider), or "the provider
- * is unhealthy" (count it against the circuit breaker). See
+ * "this credential is out of quota or rejected" (back off the credential,
+ * don't blame the provider), or "the provider is unhealthy" (count it against
+ * the circuit breaker). See
  * {@link classifyProviderFailure}.
  */
 
@@ -56,11 +57,18 @@ export class ProviderError extends BaseError {
  *
  * - `no_data` — the provider answered: it has nothing for this request (unknown
  *   symbol, malformed request). The provider is healthy and its answer counts.
- * - `rate_limited` — the quota is spent. Back off; the provider is healthy.
- * - `unavailable` — the provider could not answer (network, timeout, auth,
- *   malformed response). Counts against its circuit breaker.
+ * - `rate_limited` — this credential's quota is spent. Back off the credential;
+ *   the provider is healthy.
+ * - `unauthorized` — this credential was rejected. Back off the credential;
+ *   the provider is healthy for everyone else.
+ * - `unavailable` — the provider could not answer (network, timeout, malformed
+ *   response). Counts against its circuit breaker.
  */
-export type ProviderFailureKind = "no_data" | "rate_limited" | "unavailable";
+export type ProviderFailureKind =
+  | "no_data"
+  | "rate_limited"
+  | "unauthorized"
+  | "unavailable";
 
 export function classifyProviderFailure(error: unknown): ProviderFailureKind {
   if (error instanceof ProviderError) {
@@ -70,6 +78,8 @@ export function classifyProviderFailure(error: unknown): ProviderFailureKind {
         return "no_data";
       case ProviderErrorCode.RATE_LIMIT_EXCEEDED:
         return "rate_limited";
+      case ProviderErrorCode.AUTHENTICATION_FAILED:
+        return "unauthorized";
       default:
         return "unavailable";
     }

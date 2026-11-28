@@ -254,6 +254,73 @@ describe("SmartAggregator", () => {
     expect(aggregator.getProviderHealth("p1").status).not.toBe("disabled");
   });
 
+  it("isolates a rejected credential: no breaker trip, other keys keep working", async () => {
+    const calls: string[] = [];
+    const { aggregator } = buildCore({
+      definitions: [
+        fakeDefinition(
+          "p1",
+          {},
+          {
+            requiresKey: true,
+            create: (credentials) => ({
+              name: "p1",
+              fetchQuote: async () => {
+                calls.push(credentials?.api_key ?? "none");
+                if (credentials?.api_key === "bad") {
+                  throw new ProviderError(
+                    ProviderErrorCode.AUTHENTICATION_FAILED,
+                    "invalid key",
+                  );
+                }
+                return quote(1);
+              },
+            }),
+          },
+        ),
+      ],
+      credentials: {
+        resolve: async (_provider, userId) => ({
+          api_key: userId === "mallory" ? "bad" : "good",
+        }),
+      },
+    });
+
+    // Far more rejections than the breaker threshold (5).
+    for (let i = 0; i < 10; i++) await aggregator.fetchQuote("AAPL", "mallory");
+    const rejected = await aggregator.fetchQuote("AAPL", "mallory");
+    const served = await aggregator.fetchQuote("AAPL", "alice");
+
+    // The bad key was tried once, then put on cooldown — not hammered.
+    expect(calls.filter((key) => key === "bad")).toHaveLength(1);
+    expect(rejected.attempts[0]).toMatchObject({
+      outcome: "skipped",
+      reason: "unauthorized",
+    });
+    // The provider itself is fine: another tenant is served.
+    expect(served.data?.price).toBe(1);
+    expect(aggregator.getProviderHealth("p1").status).not.toBe("disabled");
+  });
+
+  it("resetRateLimits clears quota usage and credential cooldowns", async () => {
+    let throttle = true;
+    const fetchQuote = vi.fn(async () => {
+      if (throttle) {
+        throw new ProviderError(ProviderErrorCode.RATE_LIMIT_EXCEEDED, "429", true);
+      }
+      return quote(3);
+    });
+    const { aggregator } = buildCore({
+      definitions: [fakeDefinition("p1", { fetchQuote })],
+    });
+
+    await aggregator.fetchQuote("AAPL"); // throttled → cooldown
+    throttle = false;
+    expect((await aggregator.fetchQuote("AAPL")).data).toBeNull(); // still cooling
+    aggregator.resetRateLimits();
+    expect((await aggregator.fetchQuote("AAPL")).data?.price).toBe(3);
+  });
+
   it("reuses one provider instance across requests", async () => {
     const create = vi.fn(() => ({
       name: "p1",

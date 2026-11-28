@@ -5,9 +5,9 @@
 > provider at the bottom.
 
 This is the source-of-truth research behind `DEFAULT_PROVIDER_PRIORITIES` and the
-per-provider rate limits. It documents, for each provider, **what its free tier
-actually offers** and **what its real free rate limits are** — including several
-that the code currently gets wrong.
+rate limits declared on each provider's `ProviderDefinition`. It documents, for
+each provider, **what its free tier actually offers** and **what its real free
+rate limits are**.
 
 ## Legend
 
@@ -19,7 +19,14 @@ that the code currently gets wrong.
 ## Capability matrix
 
 Columns are the 12 built-in providers. Rows are normalized data categories;
-the seven **bold** rows are the data types the taxonomy models *today*.
+the **bold** rows were the taxonomy's original data types. The remaining rows
+were added in v0.2.0 (`profile`, `news`, `ipo`, `search`, `insider`,
+`technicals`, `movers`, plus the `crypto_*` and `forex_*` namespaces).
+
+This matrix records what each free tier *offers*. What the package actually
+*routes* to a provider is the narrower `capabilities` list on its definition
+(`src/providers/<name>.ts`) — a provider is routed for a data type only where
+its free tier serves it well and the endpoint is implemented.
 
 | Category | yahoo | finnhub | fmp | polygon | alpha-v | tiingo | 12data | mktstack | alpaca | nasdaq | coingk | tradier |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -42,64 +49,60 @@ the seven **bold** rows are the data types the taxonomy models *today*.
 | search/symbol-lookup | F | F | F | F | F | — | F | F | — | — | F | F |
 
 **Reading it for the design:**
-- Rows with many F's = "duplicate data" → priority-ordered failover (already built). The free leaders: prices, historical, dividends, events/splits.
-- `options` is effectively **Tradier-unique** on the free tier (Polygon/Alpaca are delayed/indicative). It's already key-locked via `requiresKey`.
-- `macro` free = Nasdaq (FRED), Alpha Vantage (broad), Polygon — not just Nasdaq as the code assumes.
-- Categories with broad free coverage but **no taxonomy slot yet**: news, company-profile/fundamentals, forex, insider-transactions, technical-indicators, ipo-calendar, sector/market, search.
+- Rows with many F's = "duplicate data" → priority-ordered failover. The free leaders: prices, historical, dividends, events/splits.
+- `options` is effectively **Tradier-unique** on the free tier (Polygon/Alpaca are delayed/indicative). It is key-locked via `requiresKey`.
+- `macro` free = Nasdaq (FRED), Alpha Vantage (broad), Polygon. Only Nasdaq Data Link is wired today.
 
-## Rate limits: researched vs. what the code uses
+## Rate limits
 
-The aggregator enforces limits from `BUILTIN_PROVIDERS` (`rateLimitPerMinute` /
-`rateLimitPerDay`). `PROVIDER_RATE_LIMITS` in `rate-limiting/rate-limit-config.ts`
-is a **second, drifted copy that the active path never reads** — it should be
-deleted or made the single source.
+The aggregator enforces the `rateLimits` on each provider's definition
+(`perMinute` / `perHour` / `perDay` / `perMonth`), overridable per provider via
+the `ConfigStore`. Each definition is the single source of truth for its
+provider; `src/providers/catalog.test.ts` pins the figures below that were
+previously wrong.
 
-| Provider | Key? | Real free limits (2026) | Code `BUILTIN_PROVIDERS` | Verdict |
+| Provider | Key? | Real free limits (2026) | Enforced (`rateLimits`) | Notes |
 |---|---|---|---|---|
-| yahoo-finance | no | Undocumented IP throttle; cookie/crumb breakage | `null / null` | OK (best-effort) |
-| finnhub | key | 60/min **+ global 30/sec**; US-only | `60/min, day null` | OK; add 30/sec burst |
-| fmp | key | 250/**day**, no per-min, 500MB/30d | `null/min, 250/day` | OK |
-| polygon | key | 5/min, delayed, ~2yr | `5/min` | OK (now "Massive"-branded) |
-| **alpha-vantage** | key | **25/day** + 5/min | `5/min, **500/day**` | ❌ **20× too high** — was 500, now 25 |
-| tiingo | token | 50/**hour**, 1000/day, 500 symbols/mo, 1GB/mo | `null/min, 1000/day` | ⚠ missing hourly + monthly-symbol caps |
-| twelve-data | key | 8/min, 800/day (credits; trial symbols only) | `8/min, 800/day` | OK; data scope caveat |
-| **marketstack** | key | **100/MONTH**, EOD only, ≤1yr | `null/min, 100/**day**` | ❌ it's per-**month**, not per-day |
-| alpaca | key+secret | 200/min, IEX feed only | `200/min` | OK |
-| **nasdaq-data-link** | key | **50,000/day** with key (50/day only if keyless) | `null/min, **50/day**` | ❌ **1000× too low** for keyed use |
-| **coingecko** | ~~no~~ key | Demo key now needed; 30/min **+ 10k/month** | `requiresKey:false, 30/min` | ⚠ now needs a Demo key; monthly cap unmodeled |
-| tradier | token | 120/min prod, 60/min sandbox | `120/min` | OK |
+| yahoo-finance | no | Undocumented IP throttle; cookie/crumb breakage | none | Best-effort |
+| finnhub | key | 60/min **+ global 30/sec**; US-only | `perMinute: 60` | 30/sec burst not modelled |
+| fmp | key | 250/**day**, no per-min, 500MB/30d | `perDay: 250` | |
+| polygon | key | 5/min, delayed, ~2yr | `perMinute: 5` | Now "Massive"-branded |
+| alpha-vantage | key | **25/day** + 5/min | `perMinute: 5, perDay: 25` | Was 500/day before v0.2.0 |
+| tiingo | token | 50/**hour**, 1000/day, 500 symbols/mo, 1GB/mo | `perHour: 50, perDay: 1000` | Monthly symbol cap not modelled |
+| twelve-data | key | 8/min, 800/day (credits; trial symbols only) | `perMinute: 8, perDay: 800` | Data scope caveat |
+| marketstack | key | **100/MONTH**, EOD only, ≤1yr | `perMonth: 100` | Was 100/day before v0.2.0 |
+| alpaca | key+secret | 200/min, IEX feed only | `perMinute: 200` | |
+| nasdaq-data-link | key | **50,000/day** with key (50/day only if keyless) | `perDay: 50000` | Was 50/day before v0.2.0 |
+| coingecko | optional key | Demo key: 30/min **+ 10k/month** | `perMinute: 30, perMonth: 10000` | Works keyless, throttled harder |
+| tradier | token | 120/min prod, 60/min sandbox | `perMinute: 120` | The provider targets the sandbox host |
 
-### Structural limitation surfaced by the research
+### Not modelled
 
-The rate-limit model only has **per-minute** and **per-day** fields. The real
-free tiers also bind on **per-second** (Finnhub 30/s), **per-hour** (Tiingo 50/h),
-and **per-month** (Marketstack 100/mo, CoinGecko 10k/mo, Tiingo 500 symbols/mo).
-Marketstack and CoinGecko's true limits **cannot currently be represented**, so
-the tracker can't actually protect them. `RateLimitConfig` already declares
-`requestsPerHour` / `monthlyLimit` / `burstLimit` — but the registry and tracker
-ignore them.
+The window model covers minute, hour, day, and month. Two real limits fall
+outside it: Finnhub's global **30/sec** burst cap, and Tiingo's **500 unique
+symbols/month**. Both are backstopped at runtime — a provider that answers 429
+is backed off for its `Retry-After` — but neither is predicted in advance.
 
-## Recommended taxonomy extensions
+## Taxonomy extensions (shipped in v0.2.0)
 
-Given the "extend the fixed taxonomy" decision, these new `DataType`s are
-justified by broad free coverage (each would aggregate across the listed
-providers, same as the existing types):
+These data types were added on the strength of broad free coverage. The
+research candidates are listed for reference; the providers actually wired are
+in `DEFAULT_PROVIDER_PRIORITIES`.
 
-| New data type | Free providers (priority order candidate) |
+| Data type | Free providers (research candidates) |
 |---|---|
 | `news` | finnhub, fmp, polygon, alpha-vantage, tiingo, alpaca |
 | `profile` (company profile/fundamentals) | yahoo, finnhub, fmp, polygon, alpha-vantage |
-| `forex` | finnhub, fmp, polygon, alpha-vantage, tiingo, twelve-data |
-| `crypto` | coingecko, finnhub, polygon, alpha-vantage, tiingo |
+| `forex_*` | finnhub, fmp, polygon, alpha-vantage, tiingo, twelve-data |
+| `crypto_*` | coingecko, finnhub, polygon, alpha-vantage, tiingo |
 | `insider` | finnhub, fmp, polygon, alpha-vantage, yahoo |
 | `technicals` | alpha-vantage, polygon, finnhub, twelve-data |
 | `ipo` | finnhub, fmp, polygon, alpha-vantage |
 | `search` | finnhub, fmp, polygon, alpha-vantage, twelve-data |
 | `movers` (sector/market) | yahoo, polygon, alpha-vantage, alpaca, coingecko, fmp |
 
-`crypto` already exists informally (CoinGecko is special-cased in
-`tryProvidersForQuote`); promoting it to a real data type would remove that
-special case.
+Wiring more of these candidates is the cheapest way to deepen failover: each is
+one `fetchX` method on an existing provider plus a `capabilities` entry.
 
 ---
 

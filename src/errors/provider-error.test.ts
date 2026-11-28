@@ -44,14 +44,14 @@ describe("classifyProviderFailure", () => {
     expect(of(ProviderErrorCode.INVALID_REQUEST)).toBe("no_data");
   });
 
-  it("treats quota exhaustion as its own class", () => {
+  it("treats quota exhaustion and rejected keys as credential-scoped", () => {
     expect(of(ProviderErrorCode.RATE_LIMIT_EXCEEDED)).toBe("rate_limited");
+    expect(of(ProviderErrorCode.AUTHENTICATION_FAILED)).toBe("unauthorized");
   });
 
   it("treats everything else as the provider being unavailable", () => {
     expect(of(ProviderErrorCode.NETWORK_ERROR)).toBe("unavailable");
     expect(of(ProviderErrorCode.TIMEOUT)).toBe("unavailable");
-    expect(of(ProviderErrorCode.AUTHENTICATION_FAILED)).toBe("unavailable");
     expect(of(ProviderErrorCode.PROVIDER_ERROR)).toBe("unavailable");
     expect(classifyProviderFailure(new Error("boom"))).toBe("unavailable");
     expect(classifyProviderFailure(new ValidationError())).toBe("unavailable");

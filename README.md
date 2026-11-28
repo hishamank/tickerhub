@@ -6,8 +6,8 @@ health monitoring, rate limiting, and a uniform circuit breaker — built on a
 pluggable. Zero-config out of the box (in-memory + environment credentials),
 production-ready with Redis and SQLite.
 
-Extracted and hardened from a monorepo package: dependency-injected throughout,
-strict TypeScript, no `any`, dual ESM/CJS build.
+Dependency-injected throughout, strict TypeScript, no `any`, dual ESM/CJS
+build. The design is described in [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
 
 ## Install
 
@@ -28,6 +28,7 @@ const { service } = createAggregator();
 
 const quote = await service.getQuote("AAPL");
 console.log(quote.data, quote.metadata.source); // "provider" | "cache"
+console.log(quote.metadata.servedBy); // e.g. "yahoo-finance"
 
 const dividends = await service.getDividends("MSFT");
 const profile = await service.getCompanyProfile("AAPL");
@@ -45,6 +46,20 @@ method surface (quotes, dividends, earnings, ratings, events, historical,
 options, macro, profile, news, IPO calendar, search, insider, technicals,
 movers, plus the `crypto`/`forex` namespaces) lives on `service`.
 
+`metadata` tells you where the data came from:
+
+| Field | Meaning |
+|---|---|
+| `source` | `"provider"` (freshly aggregated) or `"cache"` |
+| `servedBy` | The provider that produced the data, e.g. `"finnhub"` — also on cache hits |
+| `cached` / `stale` | Whether the cache served it, and whether it is past its freshness window |
+| `warnings` | Present when something degraded — e.g. no provider could answer, or a stale value was served during an outage |
+
+When there is no data, `metadata.warnings` says why: a symbol no provider knows
+returns `data: null` with no warning, while an outage or missing API keys
+returns `data: null` plus e.g. `"No provider answered: finnhub (skipped:
+missing_credentials), yahoo-finance (failed: fetch failed)"`.
+
 Provider API keys are read from the environment by default — see
 [`.env.example`](./.env.example). Providers without a key are simply skipped;
 keyless providers (Yahoo Finance, CoinGecko) always work.
@@ -53,11 +68,12 @@ keyless providers (Yahoo Finance, CoinGecko) always work.
 
 The core domain (providers, aggregation, SWR cache, health) depends only on
 interfaces. Every external concern is a **port** with a zero-config default
-**adapter**; override only what you need.
+**adapter**; override only what you need. The layering is enforced by lint
+rules — see [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
 
 | Port | Default (zero-config) | Optional |
 |------|----------------------|----------|
-| `Logger` | `ConsoleLogger` | `NoopLogger`, or your own |
+| `Logger` | `ConsoleLogger` (`info` and above) | `NoopLogger`, or your own |
 | `Cache` | `InMemoryCache` (TTL Map) | `RedisCache` (`/redis`, peer `ioredis`), `SqliteCache` (`/sqlite`) |
 | `CredentialProvider` | `EnvCredentialProvider` | `ConfigCredentialProvider`, custom (per-user) |
 | `ConfigStore` | `InMemoryConfigStore` | `SqliteConfigStore` (`/sqlite`) |
@@ -104,6 +120,24 @@ const { service } = createAggregator({
 });
 ```
 
+Call `await aggregator.close()` before closing a durable backend: it waits
+for in-flight background refreshes to finish writing, so a refresh that was
+still running is not lost.
+
+```ts
+const aggregator = createAggregator({ cache, rateLimitStore });
+// ...
+await aggregator.close();
+db.close();
+```
+
+### Logging
+
+Pass a `logger` to route every component's output — providers included —
+through it; each message is prefixed with the `[component]` that wrote it.
+Without one, each component logs through its own `ConsoleLogger` at `info` and
+above. Use `new NoopLogger()` to silence the library.
+
 ### Multi-tenant credentials
 
 `CredentialProvider.resolve(providerName, userId?)` receives an optional
@@ -118,12 +152,54 @@ class MyKeyVault implements CredentialProvider {
 }
 ```
 
+Rate-limit budgets, pooled provider instances, and back-off after a rejected
+or throttled key are all scoped per credential set, so one tenant's bad key or
+spent quota does not affect another's.
+
 ## Providers
 
 Yahoo Finance, Finnhub, FMP, Polygon, Alpha Vantage, Tiingo, Twelve Data,
 Marketstack, Alpaca, Nasdaq Data Link, CoinGecko (crypto), Tradier (options).
 Selection is priority-ordered per data type with automatic fallback; see
-`DEFAULT_PROVIDER_PRIORITIES` and override per provider via the `ConfigStore`.
+`DEFAULT_PROVIDER_PRIORITIES`. Re-order with the `priorities` option, or
+disable / re-rank / re-limit a provider at runtime via the `ConfigStore`.
+
+### Custom providers
+
+A provider is a `ProviderDefinition` — one object describing its credentials,
+rate limits, the data types it serves, and how to build it. Pass your own to
+use a provider without forking the package:
+
+```ts
+import { createAggregator, type ProviderDefinition } from "tickerhub";
+
+const myFeed: ProviderDefinition = {
+  name: "my-feed",
+  requiresKey: true,
+  credentialEnv: { apiKey: "MY_FEED_API_KEY" }, // read by the default env credentials
+  rateLimits: { perMinute: 120 },
+  reliabilityScore: 4,
+  capabilities: ["prices"],
+  create: (credentials, { http }) => ({
+    name: "my-feed",
+    async fetchQuote(symbol) {
+      const res = await http.fetch(`https://api.example.com/quote/${symbol}`, {
+        headers: { Authorization: `Bearer ${credentials?.api_key}` },
+      });
+      const body = (await res.json()) as { last: number };
+      return { symbol, price: body.last, timestamp: new Date(), currency: "USD" };
+    },
+  }),
+};
+
+const { service } = createAggregator({
+  providers: [myFeed],
+  priorities: { prices: ["my-feed", "yahoo-finance", "finnhub"] },
+});
+```
+
+It gets the same circuit breaker, quota tracking, health monitoring, and
+caching as the built-ins. A definition named like a built-in replaces it.
 
 The researched free-tier capability matrix and per-provider rate limits live in
 [`docs/PROVIDERS.md`](./docs/PROVIDERS.md). Adding a provider **or a new data
@@ -134,41 +210,66 @@ built-in providers are listed in [`.env.example`](./.env.example).
 
 - **SWR cache** — fresh hits served instantly; stale entries served immediately
   while refreshed in the background; concurrent requests for the same key are
-  coalesced.
+  coalesced. An expired entry is kept as an outage fallback and served (flagged
+  `stale`, with a warning) if no provider can answer.
+- **Outages are never cached as "no data"** — a result is only cached if some
+  provider actually answered, so a network blip cannot turn into a day of empty
+  dividends.
 - **Circuit breaker** — applied uniformly to every provider call; trips after
-  repeated failures and short-circuits, excluding rate-limit errors. Recovers
-  via half-open probing.
-- **Rate limiting** — per-key quota tracking across per-minute/hour/day/month
-  windows skips exhausted providers before calling them. Use the
+  repeated *provider* failures (network, timeout, 5xx) and recovers via a
+  single half-open probe. Unknown symbols, spent quotas, and rejected keys do
+  not trip it.
+- **Rate limiting** — per-key quota across minute/hour/day/month windows,
+  reserved before each call so concurrent requests cannot overshoot. A provider
+  that still answers 429 is backed off for its `Retry-After`. Use the
   `SqliteRateLimitStore` to make daily/monthly budgets durable across restarts.
+- **Deadlines** — every REST call has a timeout (15s by default,
+  `http: { timeoutMs }`), so a hung provider cannot stall the fallback chain.
 - **Cross-provider fallback** — the aggregator tries the next provider when one
   returns nothing or errors.
 
-## Health monitoring
-
-The aggregator records a live in-memory health snapshot per provider. To build
-a durable time series, flush it to the configured `HealthMetricsStore` on an
-interval (and prune old rows):
+Tune it:
 
 ```ts
-const { service, flushHealthMetrics, healthRepository } = createAggregator({
+createAggregator({
+  ttl: { getQuote: { staleAfter: 5, maxAge: 30 } },
+  http: { timeoutMs: 5_000 },
+  circuitBreaker: { failureThreshold: 3, resetTimeoutMs: 30_000 },
+});
+```
+
+## Health monitoring
+
+The aggregator keeps a live health picture per provider, driven by its circuit
+breaker: `enabled`, `degraded` (recovering, or failing more than 30% of recent
+requests), or `disabled` (circuit open).
+
+```ts
+const { service, health, healthRepository, close } = createAggregator({
+  healthFlushIntervalMs: 30_000, // snapshot to the HealthMetricsStore
   /* configStore, healthStore, ... */
 });
 
 service.getProviderHealth("finnhub"); // { status, successRate, avgLatency }
 
-// Persist a snapshot every 30s (use the SQLite store for durability):
-setInterval(() => void flushHealthMetrics(), 30_000);
+await health.getSystemHealthSummary(); // totals, overall success rate
+await health.getRateLimitStatus("finnhub"); // remaining quota per window
+await health.getRecentErrors("finnhub"); // newest first
 
 // Prune metrics older than 7 days (e.g. from a daily job):
 await healthRepository.deleteOlderThan(new Date(Date.now() - 7 * 864e5));
+
+await close(); // stops the flush timer, waits for in-flight cache writes
 ```
+
+Prefer to drive it yourself? Omit `healthFlushIntervalMs` and call
+`flushHealthMetrics()` on your own schedule.
 
 ## Development
 
 ```bash
 npm run check-types    # tsc --noEmit (strict)
-npm run lint           # eslint (no-explicit-any, max-lines enforced)
+npm run lint           # eslint (no-explicit-any, max-lines, layer boundaries)
 npm test               # vitest
 npm run test:coverage  # vitest with coverage thresholds
 npm run build          # tsup → dist (ESM + CJS + d.ts)

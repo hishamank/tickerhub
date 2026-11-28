@@ -2,17 +2,20 @@
  * ProviderExecutor — runs one provider call under the resilience policy.
  *
  * Each call goes through, in order:
- *  1. the provider's circuit breaker — an open circuit is skipped outright;
- *  2. the rate limiter — budget is reserved before the call, so every dispatched
+ *  1. the credential's cooldown — a key the provider just rejected or
+ *     throttled is not retried until the cooldown passes;
+ *  2. the provider's circuit breaker — an open circuit is skipped outright;
+ *  3. the rate limiter — budget is reserved before the call, so every dispatched
  *     request counts whether it succeeds or not, and concurrent requests cannot
  *     overshoot the quota;
- *  3. the call itself, timed and recorded into the health monitor.
+ *  4. the call itself, timed and recorded into the health monitor.
  *
  * The result is an `ExecutionOutcome`, never a throw: the query engine decides
  * what a failure means for the request as a whole. Failures are classified by
- * `classifyProviderFailure` — a provider that answers "no such symbol" is
- * healthy and has answered; only real unavailability counts against the
- * breaker.
+ * `classifyProviderFailure`, which separates three scopes: the *request* (the
+ * provider answered "no such symbol" — healthy, and it has answered), the
+ * *credential* (out of quota, or rejected — back off that key only), and the
+ * *provider* (unreachable — the only kind that counts against the breaker).
  *
  * Transient-failure recovery is cross-provider fallback (and stale-on-error in
  * the SWR cache), so no per-call retry is layered on here.
@@ -32,6 +35,7 @@ import type {
   ProviderAvailability,
 } from "../health/health-monitor.js";
 import type { RateLimitTracker } from "../rate-limiting/tracker.js";
+import { ProviderCooldowns, type CooldownReason } from "./provider-cooldowns.js";
 import type { ProviderMetadata } from "../config/provider-registry.js";
 
 export type ExecutionOutcome<T> =
@@ -40,7 +44,7 @@ export type ExecutionOutcome<T> =
   /** The provider answered that it has nothing for this request. */
   | { kind: "no_data"; reason: string }
   /** The provider was not called. */
-  | { kind: "skipped"; reason: "circuit_open" | "rate_limited" }
+  | { kind: "skipped"; reason: "circuit_open" | CooldownReason }
   /** The provider was called and could not answer. */
   | { kind: "failed"; reason: string };
 
@@ -71,6 +75,11 @@ const AVAILABILITY_BY_STATE: Record<CircuitState, ProviderAvailability> = {
   [CircuitState.OPEN]: "unavailable",
 };
 
+/** Back-off when a provider reports 429 without saying how long to wait. */
+const RATE_LIMIT_COOLDOWN_SECONDS = 60;
+/** Back-off before re-trying a credential the provider rejected. */
+const UNAUTHORIZED_COOLDOWN_SECONDS = 5 * 60;
+
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
@@ -82,6 +91,7 @@ class NoData {
 export class ProviderExecutor {
   /** One circuit breaker per provider, applied uniformly to every call. */
   private readonly circuitBreakers = new Map<string, CircuitBreaker>();
+  private readonly cooldowns = new ProviderCooldowns();
   private readonly healthMonitor: HealthMonitor;
   private readonly rateLimitTracker: RateLimitTracker;
   private readonly logger: Logger;
@@ -103,6 +113,9 @@ export class ProviderExecutor {
     credentials: ProviderCredentials | null,
     operation: () => Promise<T>,
   ): Promise<ExecutionOutcome<T>> {
+    const cooldown = this.cooldowns.active(provider.name, credentials);
+    if (cooldown) return { kind: "skipped", reason: cooldown };
+
     const breaker = this.breakerFor(provider.name);
     if (!breaker.allowsRequest()) {
       return { kind: "skipped", reason: "circuit_open" };
@@ -142,13 +155,7 @@ export class ProviderExecutor {
       const reason = errorMessage(error);
       this.recordHealth(provider.name, startedAt, false, reason);
 
-      if (classifyProviderFailure(error) === "rate_limited") {
-        this.rateLimitTracker.penalize(
-          credentials,
-          provider.name,
-          error instanceof ProviderError ? error.retryAfter : undefined,
-        );
-      }
+      this.startCooldown(provider.name, credentials, error);
       return { kind: "failed", reason };
     }
   }
@@ -166,8 +173,39 @@ export class ProviderExecutor {
     };
   }
 
+  /** Clear recorded quota usage and any credential cooldowns. */
   resetRateLimits(): void {
     this.rateLimitTracker.reset();
+    this.cooldowns.clear();
+  }
+
+  /** Back off a credential the provider reported as throttled or rejected. */
+  private startCooldown(
+    providerName: string,
+    credentials: ProviderCredentials | null,
+    error: unknown,
+  ): void {
+    const kind = classifyProviderFailure(error);
+    if (kind === "rate_limited") {
+      const seconds =
+        (error instanceof ProviderError ? error.retryAfter : undefined) ??
+        RATE_LIMIT_COOLDOWN_SECONDS;
+      this.cooldowns.start(providerName, credentials, seconds, kind);
+      this.logger.warn(
+        `${providerName} reported its rate limit exceeded; backing off ${seconds}s`,
+      );
+    } else if (kind === "unauthorized") {
+      this.cooldowns.start(
+        providerName,
+        credentials,
+        UNAUTHORIZED_COOLDOWN_SECONDS,
+        kind,
+      );
+      this.logger.warn(
+        `${providerName} rejected the credentials; not retrying them for ` +
+          `${UNAUTHORIZED_COOLDOWN_SECONDS}s`,
+      );
+    }
   }
 
   private recordHealth(
@@ -186,8 +224,9 @@ export class ProviderExecutor {
 
   /**
    * Get (or lazily create) the circuit breaker for a provider. Only real
-   * unavailability trips it — quota exhaustion is not a failing provider — and
-   * its state transitions drive the provider's health status.
+   * unavailability trips it — a throttled or rejected credential is not a
+   * failing provider — and its state transitions drive the provider's health
+   * status.
    */
   private breakerFor(providerName: string): CircuitBreaker {
     let breaker = this.circuitBreakers.get(providerName);

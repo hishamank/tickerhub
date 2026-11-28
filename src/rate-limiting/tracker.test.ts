@@ -93,22 +93,4 @@ describe("RateLimitTracker", () => {
       expect(t.tryAcquire(null, "yahoo-finance", {})).toBe(true);
     }
   });
-
-  it("penalize blocks the provider until the cooldown passes", () => {
-    vi.useFakeTimers();
-    const t = tracker();
-    t.penalize(creds, "finnhub", 30);
-    expect(t.tryAcquire(creds, "finnhub", { perMinute: 60 })).toBe(false);
-    // The cooldown is per credential set.
-    expect(t.isExhausted({ api_key: "k2" }, "finnhub", {})).toBe(false);
-    vi.advanceTimersByTime(31_000);
-    expect(t.tryAcquire(creds, "finnhub", { perMinute: 60 })).toBe(true);
-  });
-
-  it("reset clears cooldowns as well as usage", () => {
-    const t = tracker();
-    t.penalize(creds, "finnhub", 3600);
-    t.reset();
-    expect(t.isExhausted(creds, "finnhub", {})).toBe(false);
-  });
 });

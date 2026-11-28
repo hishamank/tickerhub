@@ -153,10 +153,7 @@ export function createAggregator(
   // One HealthMonitor and one RateLimitTracker, shared by the execution path
   // (which writes them) and the health read model / flush (which read them).
   const healthMonitor = new HealthMonitor();
-  const rateLimitTracker = new RateLimitTracker(
-    rateLimitStore,
-    loggerFor("rate-limit-tracker"),
-  );
+  const rateLimitTracker = new RateLimitTracker(rateLimitStore);
 
   const registry = new ProviderRegistry({
     configStore,
