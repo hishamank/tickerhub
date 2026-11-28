@@ -103,8 +103,8 @@ export class ProviderRegistry {
   /**
    * Ensure a fresh snapshot is loaded. Cheap when the current one is within
    * its TTL; concurrent callers share one store read. If a refresh fails, the
-   * previous snapshot keeps serving; the first load has nothing to fall back on
-   * and rejects.
+   * previous snapshot keeps serving for another TTL; the first load has nothing
+   * to fall back on and rejects.
    */
   async load(): Promise<ReadonlyMap<string, ProviderMetadata>> {
     if (this.snapshot && Date.now() - this.snapshot.loadedAt < this.ttlMs) {
@@ -121,6 +121,9 @@ export class ProviderRegistry {
         "Failed to refresh provider registry, using the previous snapshot",
         { error },
       );
+      // Keep the previous snapshot for another TTL rather than re-reading a
+      // failing store on every request.
+      this.snapshot.loadedAt = Date.now();
     }
     return this.snapshot.providers;
   }

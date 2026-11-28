@@ -174,6 +174,35 @@ describe("ProviderRegistry", () => {
     expect(names(registry, "prices")).toContain("yahoo-finance");
   });
 
+  it("does not re-read a failing store on every request", async () => {
+    vi.useFakeTimers();
+    try {
+      let fail = false;
+      const getAllConfigs = vi.fn(async () => {
+        if (fail) throw new Error("store down");
+        return [];
+      });
+      const registry = new ProviderRegistry({
+        configStore: { getAllConfigs },
+        definitions: BUILTIN_PROVIDER_DEFINITIONS,
+        ttlMs: 1_000,
+      });
+      await registry.load();
+      fail = true;
+      vi.advanceTimersByTime(1_500);
+
+      await registry.load(); // refresh attempt fails
+      await registry.load(); // previous snapshot is reused, no new read
+      expect(getAllConfigs).toHaveBeenCalledTimes(2);
+
+      vi.advanceTimersByTime(1_500);
+      await registry.load(); // retried after another TTL
+      expect(getAllConfigs).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects the first load if the store is unavailable", async () => {
     const registry = new ProviderRegistry({
       configStore: {

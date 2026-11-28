@@ -5,6 +5,27 @@
  * the aggregator routes on, and the response envelope the service returns.
  */
 
+import type {
+  QuoteData,
+  DividendData,
+  EarningsData,
+  EventData,
+  RatingData,
+  HistoricalPrice,
+  OptionChain,
+  CompanyProfile,
+  NewsArticle,
+  IpoEvent,
+  SymbolSearchResult,
+  InsiderTransaction,
+  TechnicalIndicator,
+  MarketMover,
+  CryptoMarket,
+  ForexRate,
+} from "./data.js";
+
+import type { MacroIndicatorData } from "./macro.js";
+
 /**
  * Data types supported by the market data system
  */
@@ -217,24 +238,3 @@ export interface MarketDataResponse<T> {
   data: T;
   metadata: ResponseMetadata;
 }
-
-import type {
-  QuoteData,
-  DividendData,
-  EarningsData,
-  EventData,
-  RatingData,
-  HistoricalPrice,
-  OptionChain,
-  CompanyProfile,
-  NewsArticle,
-  IpoEvent,
-  SymbolSearchResult,
-  InsiderTransaction,
-  TechnicalIndicator,
-  MarketMover,
-  CryptoMarket,
-  ForexRate,
-} from "./data.js";
-
-import type { MacroIndicatorData } from "./macro.js";
