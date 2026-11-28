@@ -13,7 +13,6 @@ import type {
   HistoricalPrice,
   CompanyProfile,
 } from "../types/index.js";
-import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import { handleHttpError } from "./provider-utils.js";
 import type {
   FinnhubQuote,
@@ -35,16 +34,12 @@ function clean<T extends Record<string, unknown>>(obj: T): T {
   return obj;
 }
 
-/** Map a Finnhub 429 to a retryable rate-limit error; else standard HTTP mapping. */
+/**
+ * Normalize a failed Finnhub call to a ProviderError. HTTP statuses are mapped
+ * where the response is read (`FinnhubProvider.get`); this covers what is left:
+ * transport and parsing failures.
+ */
 export function mapFinnhubError(error: unknown, context: string): never {
-  if (error instanceof Error && error.message.includes("429")) {
-    throw new ProviderError(
-      ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-      "Finnhub rate limit exceeded",
-      true,
-      60,
-    );
-  }
   handleHttpError(error, context);
 }
 

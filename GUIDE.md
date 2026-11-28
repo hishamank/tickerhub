@@ -106,6 +106,8 @@ Rules of the road:
   (the provider stays healthy); `RATE_LIMIT_EXCEEDED` and
   `AUTHENTICATION_FAILED` back off the credential; anything else counts against
   the circuit breaker. `httpStatusError` maps the standard statuses for you.
+  If the API reports failures inside a 200 response (as Alpha Vantage does),
+  check the payload and throw — otherwise a throttled call looks like "no data".
 - **Return `null` / `[]` for "no data"**, and validate what you return with
   the schemas in `types/validation.ts`.
 - **Implement only the methods the provider supports.** A missing method *is*
@@ -130,7 +132,10 @@ no rank, or a ranked provider lacks the capability.
 
 ### 4. Document the key and test it
 
-Add the env var to `.env.example`. Then write
+Add the env var to `.env.example`. Add the provider to `PRIMARY_CALL` in
+`src/providers/__tests__/failure-contract.test.ts` — that suite fails until
+every REST provider is listed, and then checks that yours maps 401/403/404/429/
+500 and transport failures to the classification the core expects. Then write
 `src/providers/__tests__/my-provider.test.ts`: stub `fetch`
 (`vi.stubGlobal("fetch", ...)`) and assert the happy path and the error/empty
 paths. See `coingecko.test.ts` / `tiingo.test.ts` for the pattern.

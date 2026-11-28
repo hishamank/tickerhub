@@ -156,7 +156,12 @@ export class ProviderQueryEngine {
         continue;
       }
 
-      const outcome = await this.executor.execute(meta, credentials, call);
+      const outcome = await this.executor.execute(
+        meta,
+        credentials,
+        dataType,
+        call,
+      );
       switch (outcome.kind) {
         case "ok":
           answered = true;

@@ -17,6 +17,7 @@ import type {
 } from "../types/index.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import { BaseProvider } from "./base-provider.js";
+import { httpStatusError } from "./provider-utils.js";
 import type {
   ProviderContext,
   ProviderDefinition,
@@ -91,22 +92,7 @@ export class CoinGeckoProvider extends BaseProvider {
         headers: this.buildHeaders(),
       });
 
-      if (!response.ok) {
-        if (response.status === 429) {
-          throw new ProviderError(
-            ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-            "CoinGecko rate limit exceeded",
-            true,
-            60,
-          );
-        }
-
-        throw new ProviderError(
-          ProviderErrorCode.PROVIDER_ERROR,
-          `CoinGecko API error: ${response.status} ${response.statusText}`,
-          true,
-        );
-      }
+      if (!response.ok) throw httpStatusError("CoinGecko", response);
 
       const data = (await response.json()) as CoinGeckoPriceResponse;
       const priceData = data[coingeckoId];
@@ -192,13 +178,7 @@ export class CoinGeckoProvider extends BaseProvider {
         headers: this.buildHeaders(),
       });
 
-      if (!response.ok) {
-        throw new ProviderError(
-          ProviderErrorCode.PROVIDER_ERROR,
-          `CoinGecko API error: ${response.status} ${response.statusText}`,
-          true,
-        );
-      }
+      if (!response.ok) throw httpStatusError("CoinGecko", response);
 
       const data = (await response.json()) as CoinGeckoPriceResponse;
       const results = new Map<string, QuoteData>();
@@ -249,21 +229,7 @@ export class CoinGeckoProvider extends BaseProvider {
   /** GET JSON from CoinGecko, mapping non-2xx statuses to ProviderErrors. */
   private async getJson<T>(url: string): Promise<T> {
     const response = await this.http.fetch(url, { headers: this.buildHeaders() });
-    if (!response.ok) {
-      if (response.status === 429) {
-        throw new ProviderError(
-          ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-          "CoinGecko rate limit exceeded",
-          true,
-          60,
-        );
-      }
-      throw new ProviderError(
-        ProviderErrorCode.PROVIDER_ERROR,
-        `CoinGecko API error: ${response.status} ${response.statusText}`,
-        true,
-      );
-    }
+    if (!response.ok) throw httpStatusError("CoinGecko", response);
     return (await response.json()) as T;
   }
 

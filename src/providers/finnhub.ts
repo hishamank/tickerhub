@@ -12,6 +12,7 @@
 
 import { ConfigurationError } from "../errors/index.js";
 import { BaseProvider } from "./base-provider.js";
+import { httpStatusError } from "./provider-utils.js";
 import type {
   ProviderContext,
   ProviderDefinition,
@@ -98,7 +99,10 @@ export class FinnhubProvider extends BaseProvider {
     this.apiKey = apiKey;
   }
 
-  /** GET a Finnhub endpoint and parse JSON. Throws on a non-2xx response. */
+  /**
+   * GET a Finnhub endpoint and parse JSON. A non-2xx response throws the
+   * standard error for its status (429 → rate limited, 401/403 → auth, …).
+   */
   private async get<T>(
     path: string,
     params: Record<string, string | number>,
@@ -109,13 +113,7 @@ export class FinnhubProvider extends BaseProvider {
     const response = await this.http.fetch(`${FINNHUB_BASE_URL}${path}?${qs}`, {
       headers: { "X-Finnhub-Token": this.apiKey },
     });
-    if (!response.ok) {
-      throw new ProviderError(
-        ProviderErrorCode.NETWORK_ERROR,
-        `Finnhub API returned ${response.status}`,
-        true,
-      );
-    }
+    if (!response.ok) throw httpStatusError("Finnhub", response);
     return (await response.json()) as T;
   }
 

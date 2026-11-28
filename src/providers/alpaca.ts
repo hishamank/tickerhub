@@ -16,6 +16,7 @@
 import { ConfigurationError } from "../errors/index.js";
 
 import { BaseProvider } from "./base-provider.js";
+import { httpStatusError } from "./provider-utils.js";
 import type {
   ProviderContext,
   ProviderDefinition,
@@ -89,30 +90,11 @@ export class AlpacaProvider extends BaseProvider {
       const response = await this.http.fetch(url, { headers: this.buildHeaders() });
 
       if (!response.ok) {
-        if (response.status === 429) {
-          throw new ProviderError(
-            ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-            "Alpaca rate limit exceeded",
-            true,
-            60,
-          );
-        }
-
-        if (response.status === 401) {
-          throw new ProviderError(
-            ProviderErrorCode.AUTHENTICATION_FAILED,
-            "Alpaca authentication failed — check API key and secret",
-            false,
-          );
-        }
-
         if (response.status === 403) {
-          this.logger.warn(
-            `403 Forbidden for quote for ${normalizedSymbol}`,
-          );
+          this.logger.warn(`403 Forbidden for quote for ${normalizedSymbol}`);
           return null;
         }
-
+        // Alpaca answers 422 for a symbol it does not carry (non-US, unknown).
         if (response.status === 422) {
           throw new ProviderError(
             ProviderErrorCode.SYMBOL_NOT_FOUND,
@@ -120,12 +102,7 @@ export class AlpacaProvider extends BaseProvider {
             false,
           );
         }
-
-        throw new ProviderError(
-          ProviderErrorCode.NETWORK_ERROR,
-          `Alpaca API returned ${response.status}`,
-          true,
-        );
+        throw httpStatusError("Alpaca", response, { symbol: normalizedSymbol });
       }
 
       const data = (await response.json()) as AlpacaSnapshotResponse;
@@ -205,39 +182,16 @@ export class AlpacaProvider extends BaseProvider {
         const response = await this.http.fetch(url, { headers: this.buildHeaders() });
 
         if (!response.ok) {
-          if (response.status === 401) {
-            throw new ProviderError(
-              ProviderErrorCode.AUTHENTICATION_FAILED,
-              "Alpaca authentication failed — check API key and secret",
-              false,
-            );
-          }
-
           if (response.status === 403) {
             this.logger.warn(
               `403 Forbidden for historical prices for ${normalizedSymbol}`,
             );
             return [];
           }
-
-          if (response.status === 429) {
-            throw new ProviderError(
-              ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-              "Alpaca rate limit exceeded",
-              true,
-              60,
-            );
-          }
-
-          if (response.status === 422) {
-            return [];
-          }
-
-          throw new ProviderError(
-            ProviderErrorCode.NETWORK_ERROR,
-            `Alpaca API returned ${response.status}`,
-            true,
-          );
+          if (response.status === 422) return []; // symbol not carried
+          throw httpStatusError("Alpaca", response, {
+            symbol: normalizedSymbol,
+          });
         }
 
         const data = (await response.json()) as AlpacaBarsResponse;

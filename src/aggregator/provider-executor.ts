@@ -2,8 +2,8 @@
  * ProviderExecutor — runs one provider call under the resilience policy.
  *
  * Each call goes through, in order:
- *  1. the credential's cooldown — a key the provider just rejected or
- *     throttled is not retried until the cooldown passes;
+ *  1. the credential's cooldown — a key the provider just throttled, or
+ *     refused for this data type, is not retried until the cooldown passes;
  *  2. the provider's circuit breaker — an open circuit is skipped outright;
  *  3. the rate limiter — budget is reserved before the call, so every dispatched
  *     request counts whether it succeeds or not, and concurrent requests cannot
@@ -14,7 +14,7 @@
  * what a failure means for the request as a whole. Failures are classified by
  * `classifyProviderFailure`, which separates three scopes: the *request* (the
  * provider answered "no such symbol" — healthy, and it has answered), the
- * *credential* (out of quota, or rejected — back off that key only), and the
+ * *credential* (out of quota, or refused — back off that key only), and the
  * *provider* (unreachable — the only kind that counts against the breaker).
  *
  * Transient-failure recovery is cross-provider fallback (and stale-on-error in
@@ -29,13 +29,17 @@ import {
 import { silentLogger } from "../logging/index.js";
 import type { Logger } from "../ports/logger.js";
 import type { ProviderCredentials } from "../ports/credential-provider.js";
-import type { ProviderStatus } from "../types/provider.js";
+import type { DataType, ProviderStatus } from "../types/provider.js";
 import type {
   HealthMonitor,
   ProviderAvailability,
 } from "../health/health-monitor.js";
 import type { RateLimitTracker } from "../rate-limiting/tracker.js";
-import { ProviderCooldowns, type CooldownReason } from "./provider-cooldowns.js";
+import {
+  ProviderCooldowns,
+  type CooldownReason,
+  type CooldownTarget,
+} from "./provider-cooldowns.js";
 import type { ProviderMetadata } from "../config/provider-registry.js";
 
 export type ExecutionOutcome<T> =
@@ -77,7 +81,7 @@ const AVAILABILITY_BY_STATE: Record<CircuitState, ProviderAvailability> = {
 
 /** Back-off when a provider reports 429 without saying how long to wait. */
 const RATE_LIMIT_COOLDOWN_SECONDS = 60;
-/** Back-off before re-trying a credential the provider rejected. */
+/** Back-off before re-trying a credential on a data type the provider refused. */
 const UNAUTHORIZED_COOLDOWN_SECONDS = 5 * 60;
 
 const errorMessage = (error: unknown): string =>
@@ -111,9 +115,11 @@ export class ProviderExecutor {
   async execute<T>(
     provider: ProviderMetadata,
     credentials: ProviderCredentials | null,
+    dataType: DataType,
     operation: () => Promise<T>,
   ): Promise<ExecutionOutcome<T>> {
-    const cooldown = this.cooldowns.active(provider.name, credentials);
+    const target = { provider: provider.name, credentials, scope: dataType };
+    const cooldown = this.cooldowns.active(target);
     if (cooldown) return { kind: "skipped", reason: cooldown };
 
     const breaker = this.breakerFor(provider.name);
@@ -155,7 +161,7 @@ export class ProviderExecutor {
       const reason = errorMessage(error);
       this.recordHealth(provider.name, startedAt, false, reason);
 
-      this.startCooldown(provider.name, credentials, error);
+      this.startCooldown(target, error);
       return { kind: "failed", reason };
     }
   }
@@ -179,31 +185,26 @@ export class ProviderExecutor {
     this.cooldowns.clear();
   }
 
-  /** Back off a credential the provider reported as throttled or rejected. */
-  private startCooldown(
-    providerName: string,
-    credentials: ProviderCredentials | null,
-    error: unknown,
-  ): void {
+  /**
+   * Back off a credential the provider throttled or refused. A spent quota
+   * covers the whole provider; a refusal covers only the data type refused
+   * (a 403 may just mean the plan does not include that endpoint).
+   */
+  private startCooldown(target: Required<CooldownTarget>, error: unknown): void {
     const kind = classifyProviderFailure(error);
     if (kind === "rate_limited") {
       const seconds =
         (error instanceof ProviderError ? error.retryAfter : undefined) ??
         RATE_LIMIT_COOLDOWN_SECONDS;
-      this.cooldowns.start(providerName, credentials, seconds, kind);
+      this.cooldowns.start({ ...target, scope: undefined }, seconds, kind);
       this.logger.warn(
-        `${providerName} reported its rate limit exceeded; backing off ${seconds}s`,
+        `${target.provider} reported its rate limit exceeded; backing off ${seconds}s`,
       );
     } else if (kind === "unauthorized") {
-      this.cooldowns.start(
-        providerName,
-        credentials,
-        UNAUTHORIZED_COOLDOWN_SECONDS,
-        kind,
-      );
+      this.cooldowns.start(target, UNAUTHORIZED_COOLDOWN_SECONDS, kind);
       this.logger.warn(
-        `${providerName} rejected the credentials; not retrying them for ` +
-          `${UNAUTHORIZED_COOLDOWN_SECONDS}s`,
+        `${target.provider} refused the credentials for ${target.scope}; ` +
+          `not retrying for ${UNAUTHORIZED_COOLDOWN_SECONDS}s`,
       );
     }
   }

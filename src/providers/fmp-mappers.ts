@@ -6,6 +6,7 @@
  */
 
 import type { Logger } from "../ports/logger.js";
+import { httpStatusError } from "./provider-utils.js";
 import type {
   QuoteData,
   DividendData,
@@ -14,7 +15,6 @@ import type {
   HistoricalPrice,
   CompanyProfile,
 } from "../types/index.js";
-import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import type {
   FMPQuoteResponse,
   FMPDividend,
@@ -33,9 +33,9 @@ function clean<T extends Record<string, unknown>>(obj: T): T {
 }
 
 /**
- * Inspect a non-2xx FMP response. Throws for 429/401/unexpected statuses;
- * returns `true` for 403 (caller should degrade to an empty result). Returns
- * `false` when the response is OK.
+ * Inspect an FMP response. Returns `false` when it is OK and `true` for 403 —
+ * FMP's answer for an endpoint the plan does not include, which the caller
+ * degrades to an empty result. Throws the standard error for any other status.
  */
 export function fmpForbiddenOrThrow(
   response: Response,
@@ -45,32 +45,14 @@ export function fmpForbiddenOrThrow(
 ): boolean {
   if (response.ok) return false;
 
-  if (response.status === 429) {
-    throw new ProviderError(
-      ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-      "FMP rate limit exceeded",
-      true,
-      3600, // daily limit → retry in ~1h
-    );
-  }
-  if (response.status === 401) {
-    throw new ProviderError(
-      ProviderErrorCode.AUTHENTICATION_FAILED,
-      "FMP authentication failed - check API key",
-      false,
-    );
-  }
   if (response.status === 403) {
     logger.warn(
       `403 Forbidden for ${label} (paid plan may be required) for ${symbol}`,
     );
     return true;
   }
-  throw new ProviderError(
-    ProviderErrorCode.NETWORK_ERROR,
-    `FMP API returned ${response.status}`,
-    true,
-  );
+  // The quota is daily: once spent, back off for an hour at a time.
+  throw httpStatusError("FMP", response, { retryAfterSeconds: 3600 });
 }
 
 export function mapQuote(quote: FMPQuoteResponse, symbol: string): QuoteData {

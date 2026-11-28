@@ -17,6 +17,7 @@ vi.mock("yahoo-finance2", () => ({
 }));
 
 import { ProviderErrorCode } from "../../types/provider.js";
+import { classifyProviderFailure } from "../../errors/provider-error.js";
 import { YahooFinanceProvider, yahooFinanceDefinition } from "../yahoo-finance.js";
 
 describe("YahooFinanceProvider", () => {
@@ -150,5 +151,69 @@ describe("YahooFinanceProvider", () => {
     expect(prices).toHaveLength(1);
     expect(prices[0]?.close).toBe(150);
     expect(prices[0]?.date).toBe("2024-01-02");
+  });
+
+  describe("SDK error classification", () => {
+    const codeOf = (promise: Promise<unknown>) =>
+      promise.then(
+        () => "resolved",
+        (error: unknown) => classifyProviderFailure(error),
+      );
+
+    it("treats Yahoo's 'quote not found' as no data, not an outage", async () => {
+      // yahoo-finance2 throws a plain Error carrying Yahoo's description.
+      quoteSummaryFn.mockRejectedValue(
+        new Error("Quote not found for symbol: ZZZZ"),
+      );
+      expect(await codeOf(new YahooFinanceProvider().fetchProfile!("ZZZZ"))).toBe(
+        "no_data",
+      );
+      expect(await codeOf(new YahooFinanceProvider().fetchEarnings("ZZZZ"))).toBe(
+        "no_data",
+      );
+    });
+
+    it("treats 'no data found, symbol may be delisted' as no data", async () => {
+      historicalFn.mockRejectedValue(
+        new Error("No data found, symbol may be delisted"),
+      );
+      expect(
+        await codeOf(
+          new YahooFinanceProvider().fetchHistoricalPrices!(
+            "ZZZZ",
+            new Date("2026-01-01"),
+            new Date("2026-01-31"),
+          ),
+        ),
+      ).toBe("no_data");
+    });
+
+    it("maps an HTTP 429 from Yahoo to rate_limited", async () => {
+      quoteFn.mockRejectedValue(
+        Object.assign(new Error("Too Many Requests"), {
+          name: "HTTPError",
+          code: 429,
+        }),
+      );
+      expect(await codeOf(new YahooFinanceProvider().fetchQuote("AAPL"))).toBe(
+        "rate_limited",
+      );
+    });
+
+    it("maps an HTTP 404 from Yahoo to no data", async () => {
+      quoteFn.mockRejectedValue(
+        Object.assign(new Error("Not Found"), { name: "HTTPError", code: 404 }),
+      );
+      expect(await codeOf(new YahooFinanceProvider().fetchQuote("AAPL"))).toBe(
+        "no_data",
+      );
+    });
+
+    it("still treats an unrecognized failure as Yahoo being unavailable", async () => {
+      quoteFn.mockRejectedValue(new Error("Failed to get crumb"));
+      expect(await codeOf(new YahooFinanceProvider().fetchQuote("AAPL"))).toBe(
+        "unavailable",
+      );
+    });
   });
 });

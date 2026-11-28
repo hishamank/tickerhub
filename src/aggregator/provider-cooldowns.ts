@@ -2,9 +2,14 @@
  * ProviderCooldowns — temporary, per-credential blocks on a provider.
  *
  * Some failures are about the *credential*, not the provider: the key is out
- * of quota (HTTP 429) or rejected (401/403). Those must stop further calls
+ * of quota (HTTP 429) or was refused (401/403). Those must stop further calls
  * with that key without touching provider-wide state — in a multi-tenant
  * setup one tenant's bad key must not open the circuit for everyone else.
+ *
+ * A cooldown may be narrowed to a `scope` (a data type). A spent quota blocks
+ * the key for the whole provider. A refusal blocks it only for the data type
+ * that was refused, because providers also answer 403 for an endpoint the
+ * key's plan does not include — which says nothing about the endpoints it does.
  *
  * Cooldowns are process-local: they bridge the gap until the provider would
  * accept the credential again, not durable state.
@@ -20,28 +25,40 @@ interface Cooldown {
   reason: CooldownReason;
 }
 
+export interface CooldownTarget {
+  provider: string;
+  credentials: ProviderCredentials | null;
+  /** Narrow the cooldown to one data type; omit to cover the whole provider. */
+  scope?: string;
+}
+
 export class ProviderCooldowns {
   private readonly cooldowns = new Map<string, Cooldown>();
 
-  /** Block `provider` for this credential set for `seconds`. */
-  start(
-    provider: string,
-    credentials: ProviderCredentials | null,
-    seconds: number,
-    reason: CooldownReason,
-  ): void {
-    this.cooldowns.set(this.key(provider, credentials), {
+  /** Block the target for `seconds`. */
+  start(target: CooldownTarget, seconds: number, reason: CooldownReason): void {
+    this.cooldowns.set(this.key(target), {
       until: Date.now() + Math.max(0, seconds) * 1000,
       reason,
     });
   }
 
-  /** Why this credential set is currently blocked on `provider`, if it is. */
-  active(
-    provider: string,
-    credentials: ProviderCredentials | null,
-  ): CooldownReason | null {
-    const key = this.key(provider, credentials);
+  /**
+   * Why this credential is currently blocked on the provider for `scope`, if it
+   * is: either a provider-wide cooldown or one specific to the scope.
+   */
+  active(target: Required<CooldownTarget>): CooldownReason | null {
+    return (
+      this.lookup(this.key({ ...target, scope: undefined })) ??
+      this.lookup(this.key(target))
+    );
+  }
+
+  clear(): void {
+    this.cooldowns.clear();
+  }
+
+  private lookup(key: string): CooldownReason | null {
     const cooldown = this.cooldowns.get(key);
     if (!cooldown) return null;
     if (Date.now() >= cooldown.until) {
@@ -51,14 +68,8 @@ export class ProviderCooldowns {
     return cooldown.reason;
   }
 
-  clear(): void {
-    this.cooldowns.clear();
-  }
-
-  private key(
-    provider: string,
-    credentials: ProviderCredentials | null,
-  ): string {
-    return `${provider}:${credentialFingerprint(credentials)}`;
+  private key({ provider, credentials, scope }: CooldownTarget): string {
+    const base = `${provider}:${credentialFingerprint(credentials)}`;
+    return scope === undefined ? base : `${base}:${scope}`;
   }
 }

@@ -38,6 +38,7 @@ import {
   mapSplitEvents,
   mapHistorical,
   mapYahooProfile,
+  classifyYahooError,
 } from "./yahoo-mappers.js";
 
 
@@ -63,6 +64,11 @@ export class YahooFinanceProvider extends BaseProvider {
   ) {
     super(context);
     this.client = new ResolvedYahooFinance();
+  }
+
+  /** Map SDK errors Yahoo-specifically first, then fall back to the default. */
+  protected override handleHttpError(error: unknown, context: string): never {
+    throw classifyYahooError(error) ?? super.handleHttpError(error, context);
   }
 
   /**

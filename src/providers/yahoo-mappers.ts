@@ -2,6 +2,7 @@
  * Pure transforms from yahoo-finance2 shapes to domain types.
  */
 
+import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import type {
   QuoteData,
   DividendData,
@@ -201,4 +202,48 @@ export function mapYahooProfile(
     marketCap: pr?.marketCap,
     sharesOutstanding: r.defaultKeyStatistics?.sharesOutstanding,
   }) as CompanyProfile;
+}
+
+/** Messages Yahoo uses when it simply has nothing for the symbol. */
+const YAHOO_NO_DATA =
+  /quote not found|no data found|symbol may be delisted|no fundamentals data/i;
+
+/**
+ * Classify an error thrown by the `yahoo-finance2` SDK, or return undefined if
+ * it is not one this mapping recognizes.
+ *
+ * The SDK surfaces Yahoo's own "no such symbol" answers as plain `Error`s
+ * carrying Yahoo's description, and non-2xx responses as an `HTTPError` whose
+ * `code` is the HTTP status. Without this, an unknown ticker would look like
+ * Yahoo being down.
+ */
+export function classifyYahooError(error: unknown): ProviderError | undefined {
+  if (!(error instanceof Error) || error instanceof ProviderError) {
+    return undefined;
+  }
+  const status = (error as { code?: unknown }).code;
+
+  if (status === 429 || /too many requests/i.test(error.message)) {
+    return new ProviderError(
+      ProviderErrorCode.RATE_LIMIT_EXCEEDED,
+      "Yahoo Finance rate limit exceeded",
+      true,
+      60,
+    );
+  }
+  if (status === 404 || YAHOO_NO_DATA.test(error.message)) {
+    return new ProviderError(
+      ProviderErrorCode.SYMBOL_NOT_FOUND,
+      `Yahoo Finance has no data: ${error.message}`,
+      false,
+    );
+  }
+  if (status === 400 || error.name === "BadRequestError") {
+    return new ProviderError(
+      ProviderErrorCode.INVALID_REQUEST,
+      `Yahoo Finance rejected the request: ${error.message}`,
+      false,
+    );
+  }
+  return undefined;
 }

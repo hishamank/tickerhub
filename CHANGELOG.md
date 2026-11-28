@@ -78,7 +78,10 @@ are compatible with existing SQLite/Redis data.
 - `ProviderError` extends `BaseError` and lives in `errors/` (still exported
   from the package root).
 - CoinGecko is routed for crypto only — it was also being tried for equity
-  quotes. Its in-provider 2s pacing is removed; the rate limiter
+  quotes.
+- Alpha Vantage is no longer routed for dividends, and its `fetchDividends` /
+  `fetchEvents` methods are removed: neither had a free endpoint behind it, and
+  the dividends call spent one of the 25 daily requests to return `[]`. Its in-provider 2s pacing is removed; the rate limiter
   enforces its quota.
 
 ### Fixed
@@ -96,7 +99,19 @@ are compatible with existing SQLite/Redis data.
   is reserved before the call rather than recorded after a success, and a
   provider that answers 429 is backed off for its `Retry-After`.
 - **A rejected or throttled API key is isolated to that key**, so one tenant's
-  bad credentials cannot disable a provider for others.
+  bad credentials cannot disable a provider for others. A refusal (401/403)
+  cools the key down only for the data type refused, so a plan-gated endpoint
+  does not take the provider's other endpoints offline.
+- **Providers now emit the codes the core routes on**, pinned by a
+  failure-contract suite run against every REST provider:
+  - Alpha Vantage's throttle and plan notices arrive inside a 200 response and
+    were read as "symbol not found"; they are now a rate-limit back-off (an
+    hour for the daily limit) or a refusal.
+  - Finnhub mapped every non-2xx status to a network error; 401/403/404/429
+    are now distinguished.
+  - FMP and Alpaca treated 404, and CoinGecko 401/403/404, as an outage.
+  - The Yahoo SDK's "quote not found" / "symbol may be delisted" errors and
+    HTTP 404/429 were treated as Yahoo being down.
 - **`Date` fields survive Redis/SQLite caches.** Cached values came back with
   dates as strings, contradicting their types.
 - A 0% provider success rate was reported as 100%.

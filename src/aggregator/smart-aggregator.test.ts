@@ -302,6 +302,38 @@ describe("SmartAggregator", () => {
     expect(aggregator.getProviderHealth("p1").status).not.toBe("disabled");
   });
 
+  it("a refusal on one data type does not take the provider's other endpoints offline", async () => {
+    // A 403 often just means the plan does not include that endpoint.
+    const fetchRatings = vi.fn(async () => {
+      throw new ProviderError(
+        ProviderErrorCode.AUTHENTICATION_FAILED,
+        "plan does not include ratings",
+      );
+    });
+    const fetchQuote = vi.fn(async () => quote(9));
+    const { aggregator } = buildCore({
+      definitions: [
+        fakeDefinition(
+          "p1",
+          { fetchQuote, fetchRatings },
+          { capabilities: ["prices", "ratings"] },
+        ),
+      ],
+      priorities: { ratings: ["p1"] },
+    });
+
+    await aggregator.fetchRatings("AAPL");
+    const ratingsAgain = await aggregator.fetchRatings("AAPL");
+    const quoteResult = await aggregator.fetchQuote("AAPL");
+
+    expect(fetchRatings).toHaveBeenCalledTimes(1); // the refused endpoint cools down
+    expect(ratingsAgain.attempts[0]).toMatchObject({
+      outcome: "skipped",
+      reason: "unauthorized",
+    });
+    expect(quoteResult.data?.price).toBe(9); // quotes are unaffected
+  });
+
   it("resetRateLimits clears quota usage and credential cooldowns", async () => {
     let throttle = true;
     const fetchQuote = vi.fn(async () => {

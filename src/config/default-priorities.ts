@@ -32,14 +32,7 @@ export const DEFAULT_PROVIDER_PRIORITIES: Readonly<
     "marketstack",
   ],
   // Dividends: Yahoo most reliable, Tiingo good historical
-  dividends: [
-    "yahoo-finance",
-    "tiingo",
-    "finnhub",
-    "fmp",
-    "polygon",
-    "alpha-vantage",
-  ],
+  dividends: ["yahoo-finance", "tiingo", "finnhub", "fmp", "polygon"],
 
   // Earnings: Finnhub/FMP include revenue data
   earnings: ["finnhub", "fmp", "yahoo-finance", "alpha-vantage"],

@@ -18,10 +18,10 @@ export default defineConfig({
       // Floor set just below current levels to catch regressions without
       // failing on minor variance. Raise as coverage improves.
       thresholds: {
-        statements: 80,
-        branches: 78,
-        functions: 85,
-        lines: 80,
+        statements: 84,
+        branches: 82,
+        functions: 87,
+        lines: 84,
       },
     },
   },

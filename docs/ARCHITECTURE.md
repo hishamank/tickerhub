@@ -67,7 +67,7 @@ ProviderAggregatorService.getQuote          services/
                         ProviderPool.acquire           → one instance per key
                         capability present?            → skip: unsupported
                         ProviderExecutor.execute
-                          credential cooldown?         → skip: rate_limited/unauthorized
+                          key cooling down?            → skip: rate_limited/unauthorized
                           circuit breaker open?        → skip: circuit_open
                           RateLimitTracker.tryAcquire  → skip: rate_limited
                           provider.fetchQuote(…)       → HttpClient (deadline)
@@ -112,12 +112,24 @@ and each kind affects exactly one scope:
 | Kind | Codes | Scope | Effect |
 |---|---|---|---|
 | `no_data` | `SYMBOL_NOT_FOUND`, `INVALID_REQUEST` | the request | counts as an answer; provider stays healthy |
-| `rate_limited` | `RATE_LIMIT_EXCEEDED` | the credential | that key cools down (`Retry-After`, else 60s) |
-| `unauthorized` | `AUTHENTICATION_FAILED` | the credential | that key cools down (5 min) |
+| `rate_limited` | `RATE_LIMIT_EXCEEDED` | the credential | that key cools down on the provider (`Retry-After`, else 60s) |
+| `unauthorized` | `AUTHENTICATION_FAILED` | the credential, for that data type | that key cools down for that data type (5 min) |
 | `unavailable` | network, timeout, 5xx, malformed response | the provider | counts against its circuit breaker |
 
 So a burst of unknown tickers does not open a healthy provider's circuit, and
-one tenant's invalid key does not take a provider away from everyone else.
+one tenant's invalid key does not take a provider away from everyone else. A
+refusal is scoped to the data type because providers also answer 403 for an
+endpoint the key's plan does not include — that must not take the endpoints it
+*does* include offline.
+
+This only works if providers emit the right codes, so it is pinned against the
+real ones: `providers/__tests__/failure-contract.test.ts` drives every REST
+provider with 401, 403, 404, 429, 500, a dropped connection, and an empty 200,
+and asserts the classification the core will see. Two provider quirks are
+handled where they occur: Alpha Vantage reports throttling and plan limits
+inside a 200 response, and the Yahoo SDK reports an unknown ticker as a plain
+`Error`. (FMP and Alpaca deliberately degrade a plan-gated 403 to an empty
+*answer* rather than a refusal; fallback proceeds either way.)
 
 ### One definition per provider
 
