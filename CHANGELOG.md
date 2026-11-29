@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-11-29
 
 An architecture pass. The service API (`createAggregator`, every
 `service.*` method, the ports, the SQLite/Redis adapters, `SwrCache.get`,
@@ -24,8 +24,9 @@ are compatible with existing SQLite/Redis data.
   `ProviderDefinition`s, which get the same breaker, quota tracking, health
   monitoring, and caching as the built-ins. `priorities` sets the order per data
   type.
-- **Request deadlines**: every REST provider call goes through a shared
-  `HttpClient` with a timeout (15s default; `http: { timeoutMs, fetch }`).
+- **Request deadlines**: every provider call carries a timeout (15s default;
+  `http: { timeoutMs, fetch }`), via the shared `HttpClient` for REST providers
+  and `withTimeout` for the Yahoo Finance SDK.
 - **Lifecycle**: `aggregator.close()` waits for in-flight cache refreshes to
   finish writing and stops background work. `healthFlushIntervalMs` flushes
   health metrics on a timer.
@@ -109,7 +110,9 @@ are compatible with existing SQLite/Redis data.
     hour for the daily limit) or a refusal.
   - Finnhub mapped every non-2xx status to a network error; 401/403/404/429
     are now distinguished.
-  - FMP and Alpaca treated 404, and CoinGecko 401/403/404, as an outage.
+  - FMP and Alpaca treated 404 (and CoinGecko 401/403/404) as an outage, and
+    FMP/Alpaca degraded 403 to an empty answer instead of an authentication
+    refusal; all REST providers now emit `AUTHENTICATION_FAILED` on 403.
   - The Yahoo SDK's "quote not found" / "symbol may be delisted" errors and
     HTTP 404/429 were treated as Yahoo being down.
 - **`Date` fields survive Redis/SQLite caches.** Cached values came back with
