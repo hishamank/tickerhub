@@ -90,10 +90,6 @@ export class AlpacaProvider extends BaseProvider {
       const response = await this.http.fetch(url, { headers: this.buildHeaders() });
 
       if (!response.ok) {
-        if (response.status === 403) {
-          this.logger.warn(`403 Forbidden for quote for ${normalizedSymbol}`);
-          return null;
-        }
         // Alpaca answers 422 for a symbol it does not carry (non-US, unknown).
         if (response.status === 422) {
           throw new ProviderError(
@@ -182,12 +178,6 @@ export class AlpacaProvider extends BaseProvider {
         const response = await this.http.fetch(url, { headers: this.buildHeaders() });
 
         if (!response.ok) {
-          if (response.status === 403) {
-            this.logger.warn(
-              `403 Forbidden for historical prices for ${normalizedSymbol}`,
-            );
-            return [];
-          }
           if (response.status === 422) return []; // symbol not carried
           throw httpStatusError("Alpaca", response, {
             symbol: normalizedSymbol,

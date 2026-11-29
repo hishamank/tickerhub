@@ -35,6 +35,7 @@ export class ForexService {
       [from.toUpperCase(), to.toUpperCase()],
       () => this.forex.fetchRate(from, to, userId),
       options,
+      userId,
     );
   }
 
@@ -57,6 +58,7 @@ export class ForexService {
       ],
       () => this.forex.fetchHistorical(from, to, start, end, userId),
       options,
+      userId,
     );
   }
 }

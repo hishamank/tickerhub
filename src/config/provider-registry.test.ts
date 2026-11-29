@@ -87,6 +87,18 @@ describe("ProviderRegistry", () => {
     expect(names(last, "prices").at(-1)).toBe("yahoo-finance");
   });
 
+  it("an explicit priority 0 outranks the provider at default position 0", async () => {
+    // yahoo-finance is first for prices by default (implicit rank 0).
+    const registry = builtinRegistry([
+      configRecord("marketstack", { requiresKey: true, priority: 0 }),
+    ]);
+    await registry.load();
+    expect(names(registry, "prices").slice(0, 2)).toEqual([
+      "marketstack",
+      "yahoo-finance",
+    ]);
+  });
+
   it("accepts alias spellings in override rows", async () => {
     const registry = builtinRegistry([
       configRecord("Alpha_Vantage", { enabled: false }),
@@ -142,6 +154,53 @@ describe("ProviderRegistry", () => {
     rows.push(configRecord("finnhub", { enabled: false }));
     await registry.refresh();
     expect(store.getAllConfigs).toHaveBeenCalledTimes(2);
+    expect(registry.isProviderEnabled("finnhub")).toBe(false);
+  });
+
+  it("refresh() re-reads the store even while an older load() is in flight", async () => {
+    let releaseStale!: (rows: ProviderConfigRecord[]) => void;
+    const getAllConfigs = vi
+      .fn<ConfigStore["getAllConfigs"]>()
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (releaseStale = resolve)),
+      )
+      .mockImplementationOnce(async () => [
+        configRecord("finnhub", { enabled: false }),
+      ]);
+    const registry = new ProviderRegistry({
+      configStore: { getAllConfigs },
+      definitions: BUILTIN_PROVIDER_DEFINITIONS,
+    });
+
+    const staleLoad = registry.load();
+    await registry.refresh();
+    expect(getAllConfigs).toHaveBeenCalledTimes(2);
+    expect(registry.isProviderEnabled("finnhub")).toBe(false);
+
+    // The older read lands last; it must not overwrite the refreshed snapshot.
+    releaseStale([]);
+    await staleLoad;
+    expect(registry.isProviderEnabled("finnhub")).toBe(false);
+    await registry.load(); // within TTL: served from the refreshed snapshot
+    expect(getAllConfigs).toHaveBeenCalledTimes(2);
+  });
+
+  it("a failed refresh() rejects and keeps the previous snapshot", async () => {
+    let fail = false;
+    const registry = new ProviderRegistry({
+      configStore: {
+        getAllConfigs: async () => {
+          if (fail) throw new Error("store down");
+          return [configRecord("finnhub", { enabled: false })];
+        },
+      },
+      definitions: BUILTIN_PROVIDER_DEFINITIONS,
+    });
+    await registry.load();
+    fail = true;
+
+    await expect(registry.refresh()).rejects.toThrow("store down");
+    expect(names(registry, "prices")).toContain("yahoo-finance");
     expect(registry.isProviderEnabled("finnhub")).toBe(false);
   });
 

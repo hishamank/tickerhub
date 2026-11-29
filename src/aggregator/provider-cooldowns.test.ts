@@ -57,4 +57,44 @@ describe("ProviderCooldowns", () => {
     cooldowns.clear();
     expect(cooldowns.active(on("finnhub", "ratings"))).toBeNull();
   });
+
+  describe("bounded size", () => {
+    const wide = (provider: string) => ({ provider, credentials: key });
+
+    it("sweeps expired cooldowns before evicting active ones", () => {
+      vi.useFakeTimers();
+      const cooldowns = new ProviderCooldowns(2);
+      // The expired entry is not the oldest: plain oldest-first eviction
+      // would drop "older" instead.
+      cooldowns.start(wide("older"), 60, "rate_limited");
+      cooldowns.start(wide("expired"), 1, "rate_limited");
+      vi.advanceTimersByTime(2_000);
+      cooldowns.start(wide("newer"), 60, "rate_limited");
+
+      expect(cooldowns.size).toBe(2);
+      expect(cooldowns.active(on("older", "prices"))).toBe("rate_limited");
+      expect(cooldowns.active(on("newer", "prices"))).toBe("rate_limited");
+    });
+
+    it("evicts the oldest active cooldowns past the cap", () => {
+      const cooldowns = new ProviderCooldowns(2);
+      cooldowns.start(wide("a"), 60, "rate_limited");
+      cooldowns.start(wide("b"), 60, "rate_limited");
+      cooldowns.start(wide("a"), 60, "rate_limited"); // refreshes a's recency
+      cooldowns.start(wide("c"), 60, "rate_limited");
+
+      expect(cooldowns.size).toBe(2);
+      expect(cooldowns.active(on("b", "prices"))).toBeNull();
+      expect(cooldowns.active(on("a", "prices"))).toBe("rate_limited");
+      expect(cooldowns.active(on("c", "prices"))).toBe("rate_limited");
+    });
+
+    it("clamps the cap to at least one entry", () => {
+      const cooldowns = new ProviderCooldowns(0);
+      cooldowns.start(wide("a"), 60, "rate_limited");
+      cooldowns.start(wide("b"), 60, "rate_limited");
+      expect(cooldowns.size).toBe(1);
+      expect(cooldowns.active(on("b", "prices"))).toBe("rate_limited");
+    });
+  });
 });

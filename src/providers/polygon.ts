@@ -28,6 +28,7 @@ import {
   QuoteDataSchema,
   validateData,
 } from "../types/validation.js";
+import { httpStatusError } from "./provider-utils.js";
 
 
 interface PolygonSnapshotResponse {
@@ -224,7 +225,13 @@ export class PolygonProvider extends BaseProvider {
       const response = await this.http.fetch(url);
 
       if (!response.ok) {
-        throw this.mapHttpError(response.status);
+        throw response.status === 400
+          ? new ProviderError(
+            ProviderErrorCode.INVALID_REQUEST,
+            "Polygon request was invalid",
+            false,
+          )
+          : httpStatusError("Polygon", response);
       }
 
       try {
@@ -262,46 +269,6 @@ export class PolygonProvider extends BaseProvider {
     if (frequency === 2) return "semi_annual";
     if (frequency === 1) return "annual";
     return undefined;
-  }
-
-  private mapHttpError(status: number): ProviderError {
-    if (status === 400) {
-      return new ProviderError(
-        ProviderErrorCode.INVALID_REQUEST,
-        "Polygon request was invalid",
-        false,
-      );
-    }
-    if (status === 401 || status === 403) {
-      return new ProviderError(
-        ProviderErrorCode.AUTHENTICATION_FAILED,
-        "Polygon authentication failed - check API key",
-        false,
-      );
-    }
-
-    if (status === 404) {
-      return new ProviderError(
-        ProviderErrorCode.SYMBOL_NOT_FOUND,
-        "Polygon symbol not found",
-        false,
-      );
-    }
-
-    if (status === 429) {
-      return new ProviderError(
-        ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-        "Polygon rate limit exceeded",
-        true,
-        60,
-      );
-    }
-
-    return new ProviderError(
-      ProviderErrorCode.PROVIDER_ERROR,
-      `Polygon API returned ${status}`,
-      status >= 500,
-    );
   }
 }
 

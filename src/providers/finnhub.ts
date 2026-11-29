@@ -59,7 +59,6 @@ import type {
   FinnhubProfile,
 } from "./finnhub-types.js";
 import {
-  mapFinnhubError,
   mapQuote,
   mapDividends,
   detectEvents,
@@ -161,7 +160,7 @@ export class FinnhubProvider extends BaseProvider {
         validateData(DividendDataSchema, div, `Finnhub dividend for ${symbol}`),
       );
     } catch (error) {
-      return mapFinnhubError(error, `fetchDividends(${symbol})`);
+      return this.handleHttpError(error, `fetchDividends(${symbol})`);
     }
   }
 
@@ -187,7 +186,7 @@ export class FinnhubProvider extends BaseProvider {
         validateData(EventDataSchema, event, `Finnhub event for ${symbol}`),
       );
     } catch (error) {
-      return mapFinnhubError(error, `fetchEvents(${symbol})`);
+      return this.handleHttpError(error, `fetchEvents(${symbol})`);
     }
   }
 
@@ -222,7 +221,7 @@ export class FinnhubProvider extends BaseProvider {
         ),
       );
     } catch (error) {
-      return mapFinnhubError(error, `fetchEarnings(${symbol})`);
+      return this.handleHttpError(error, `fetchEarnings(${symbol})`);
     }
   }
 
@@ -253,7 +252,7 @@ export class FinnhubProvider extends BaseProvider {
         `Finnhub ratings for ${symbol}`,
       );
     } catch (error) {
-      return mapFinnhubError(error, `fetchRatings(${symbol})`);
+      return this.handleHttpError(error, `fetchRatings(${symbol})`);
     }
   }
 
@@ -275,7 +274,7 @@ export class FinnhubProvider extends BaseProvider {
       }
       return mapCandles(candles);
     } catch (error) {
-      return mapFinnhubError(error, `fetchHistoricalPrices(${symbol})`);
+      return this.handleHttpError(error, `fetchHistoricalPrices(${symbol})`);
     }
   }
 
@@ -292,7 +291,7 @@ export class FinnhubProvider extends BaseProvider {
         `Finnhub profile for ${symbol}`,
       );
     } catch (error) {
-      return mapFinnhubError(error, `fetchProfile(${symbol})`);
+      return this.handleHttpError(error, `fetchProfile(${symbol})`);
     }
   }
 

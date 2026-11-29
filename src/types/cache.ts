@@ -29,6 +29,15 @@ export interface SwrOptions {
   maxAge?: number;
   /** Force fresh fetch, ignoring cache */
   forceRefresh?: boolean;
+  /**
+   * Scopes in-flight deduplication without partitioning the shared cache
+   * entry. Concurrent loads of one key coalesce into a single fetch only when
+   * they also share a `coalesceKey`; the result is still read from and written
+   * to the one cache entry for the key. Use it when loads of the same key can
+   * legitimately produce different results (e.g. per-user credentials), so one
+   * caller never receives another caller's unanswered result.
+   */
+  coalesceKey?: string;
 }
 
 /**

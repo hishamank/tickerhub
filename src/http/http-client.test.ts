@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { createHttpClient, DEFAULT_HTTP_TIMEOUT_MS } from "./http-client.js";
+import {
+  createHttpClient,
+  DEFAULT_HTTP_TIMEOUT_MS,
+  withTimeout,
+} from "./http-client.js";
 import { ProviderError, ProviderErrorCode } from "../errors/provider-error.js";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -69,5 +73,40 @@ describe("createHttpClient", () => {
 
   it("defaults to a 15 second deadline", () => {
     expect(DEFAULT_HTTP_TIMEOUT_MS).toBe(15_000);
+  });
+
+  it("exposes its deadline for callers that cannot route through fetch", () => {
+    expect(createHttpClient().timeoutMs).toBe(DEFAULT_HTTP_TIMEOUT_MS);
+    expect(createHttpClient({ timeoutMs: 250 }).timeoutMs).toBe(250);
+  });
+});
+
+describe("withTimeout", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("resolves with the call's value and clears its timer", async () => {
+    vi.useFakeTimers();
+    await expect(withTimeout(Promise.resolve("ok"), 1_000, "call")).resolves.toBe("ok");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("passes the call's own rejection through and clears its timer", async () => {
+    vi.useFakeTimers();
+    const failure = new Error("boom");
+    await expect(withTimeout(Promise.reject(failure), 1_000, "call")).rejects.toBe(failure);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects a hung call with a retryable TIMEOUT once the deadline passes", async () => {
+    vi.useFakeTimers();
+    const pending = withTimeout(new Promise<never>(() => {}), 1_000, "call");
+    const assertion = expect(pending).rejects.toMatchObject({
+      code: ProviderErrorCode.TIMEOUT,
+      retryable: true,
+      message: "call timed out after 1000ms",
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await assertion;
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

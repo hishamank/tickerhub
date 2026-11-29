@@ -265,4 +265,34 @@ describe("TradierProvider", () => {
       retryable: true,
     });
   });
+
+  it("honours Retry-After on HTTP 429", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response("slow down", {
+        status: 429,
+        headers: { "Retry-After": "42" },
+      }),
+    );
+
+    provider = new TradierProvider({ api_key: "tradier-key" });
+
+    await expect(provider.fetchQuote("AAPL")).rejects.toMatchObject({
+      code: ProviderErrorCode.RATE_LIMIT_EXCEEDED,
+      retryable: true,
+      retryAfter: 42,
+    });
+  });
+
+  it("maps HTTP 400 to a non-retryable invalid request", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response("bad", { status: 400 }),
+    );
+
+    provider = new TradierProvider({ api_key: "tradier-key" });
+
+    await expect(provider.fetchQuote("AAPL")).rejects.toMatchObject({
+      code: ProviderErrorCode.INVALID_REQUEST,
+      retryable: false,
+    });
+  });
 });

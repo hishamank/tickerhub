@@ -128,8 +128,7 @@ provider with 401, 403, 404, 429, 500, a dropped connection, and an empty 200,
 and asserts the classification the core will see. Two provider quirks are
 handled where they occur: Alpha Vantage reports throttling and plan limits
 inside a 200 response, and the Yahoo SDK reports an unknown ticker as a plain
-`Error`. (FMP and Alpaca deliberately degrade a plan-gated 403 to an empty
-*answer* rather than a refusal; fallback proceeds either way.)
+`Error`.
 
 ### One definition per provider
 

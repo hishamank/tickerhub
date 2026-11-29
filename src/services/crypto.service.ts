@@ -35,6 +35,7 @@ export class CryptoService {
       [symbol.toUpperCase()],
       () => this.crypto.fetchQuote(symbol, userId),
       options,
+      userId,
     );
   }
 
@@ -56,6 +57,7 @@ export class CryptoService {
       ],
       () => this.crypto.fetchHistorical(symbol, from, to, userId),
       options,
+      userId,
     );
   }
 
@@ -71,6 +73,7 @@ export class CryptoService {
       [String(limit)],
       () => this.crypto.fetchMarkets(limit, userId),
       options,
+      userId,
     );
   }
 }

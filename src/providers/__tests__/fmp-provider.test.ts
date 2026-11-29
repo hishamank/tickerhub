@@ -1,5 +1,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { FMPProvider } from "../fmp.js";
+import { ProviderError, ProviderErrorCode } from "../../types/provider.js";
+
+/** A 403 (bad key or plan-gated endpoint) is a refusal, never an empty answer. */
+async function expectAuthFailed(call: Promise<unknown>): Promise<void> {
+  const error: unknown = await call.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(error).toBeInstanceOf(ProviderError);
+  expect((error as ProviderError).code).toBe(
+    ProviderErrorCode.AUTHENTICATION_FAILED,
+  );
+}
 
 describe("FMPProvider", () => {
   let provider: FMPProvider;
@@ -28,16 +41,14 @@ describe("FMPProvider", () => {
   });
 
   describe("fetchQuote", () => {
-    it("should return null on 403 response", async () => {
+    it("should throw AUTHENTICATION_FAILED on 403 response", async () => {
       fetchMock.mockResolvedValue({
         ok: false,
         status: 403,
       });
 
       provider = new FMPProvider({ api_key: "test-api-key" });
-      const result = await provider.fetchQuote("AAPL");
-
-      expect(result).toBeNull();
+      await expectAuthFailed(provider.fetchQuote("AAPL"));
       expect(fetchMock).toHaveBeenCalled();
     });
 
@@ -65,44 +76,38 @@ describe("FMPProvider", () => {
   });
 
   describe("fetchDividends", () => {
-    it("should return empty array on 403 response", async () => {
+    it("should throw AUTHENTICATION_FAILED on 403 response", async () => {
       fetchMock.mockResolvedValue({
         ok: false,
         status: 403,
       });
 
       provider = new FMPProvider({ api_key: "test-api-key" });
-      const result = await provider.fetchDividends("AAPL");
-
-      expect(result).toEqual([]);
+      await expectAuthFailed(provider.fetchDividends("AAPL"));
     });
   });
 
   describe("fetchEarnings", () => {
-    it("should return empty array on 403 response", async () => {
+    it("should throw AUTHENTICATION_FAILED on 403 response", async () => {
       fetchMock.mockResolvedValue({
         ok: false,
         status: 403,
       });
 
       provider = new FMPProvider({ api_key: "test-api-key" });
-      const result = await provider.fetchEarnings("AAPL");
-
-      expect(result).toEqual([]);
+      await expectAuthFailed(provider.fetchEarnings("AAPL"));
     });
   });
 
   describe("fetchRatings", () => {
-    it("should return null on 403 response", async () => {
+    it("should throw AUTHENTICATION_FAILED on 403 response", async () => {
       fetchMock.mockResolvedValue({
         ok: false,
         status: 403,
       });
 
       provider = new FMPProvider({ api_key: "test-api-key" });
-      const result = await provider.fetchRatings("AAPL");
-
-      expect(result).toBeNull();
+      await expectAuthFailed(provider.fetchRatings("AAPL"));
     });
 
     it("should return null when no ratings data available", async () => {
@@ -119,20 +124,20 @@ describe("FMPProvider", () => {
   });
 
   describe("fetchHistoricalPrices", () => {
-    it("should return empty array on 403 response", async () => {
+    it("should throw AUTHENTICATION_FAILED on 403 response", async () => {
       fetchMock.mockResolvedValue({
         ok: false,
         status: 403,
       });
 
       provider = new FMPProvider({ api_key: "test-api-key" });
-      const result = await provider.fetchHistoricalPrices(
-        "AAPL",
-        new Date("2024-01-01"),
-        new Date("2024-01-31"),
+      await expectAuthFailed(
+        provider.fetchHistoricalPrices(
+          "AAPL",
+          new Date("2024-01-01"),
+          new Date("2024-01-31"),
+        ),
       );
-
-      expect(result).toEqual([]);
     });
   });
 
@@ -172,10 +177,25 @@ describe("FMPProvider", () => {
       expect(profile?.address).toBe("One Apple Park Way, Cupertino, CA");
     });
 
-    it("returns null profile on a 403 response", async () => {
+    it("throws AUTHENTICATION_FAILED on a 403 response", async () => {
       fetchMock.mockResolvedValue({ ok: false, status: 403 });
       provider = new FMPProvider({ api_key: "test-api-key" });
-      expect(await provider.fetchProfile!("AAPL")).toBeNull();
+      await expectAuthFailed(provider.fetchProfile!("AAPL"));
+    });
+  });
+
+  describe("extended capabilities on a 403 response", () => {
+    it.each([
+      ["fetchNews", (p: FMPProvider) => p.fetchNews("AAPL")],
+      ["fetchIpoCalendar", (p: FMPProvider) => p.fetchIpoCalendar()],
+      ["searchSymbols", (p: FMPProvider) => p.searchSymbols("apple")],
+      ["fetchInsiderTransactions", (p: FMPProvider) => p.fetchInsiderTransactions("AAPL")],
+      ["fetchMarketMovers", (p: FMPProvider) => p.fetchMarketMovers("gainers")],
+      ["fetchForexRate", (p: FMPProvider) => p.fetchForexRate("EUR", "USD")],
+    ])("%s throws AUTHENTICATION_FAILED", async (_name, call) => {
+      fetchMock.mockResolvedValue({ ok: false, status: 403 });
+      provider = new FMPProvider({ api_key: "test-api-key" });
+      await expectAuthFailed(call(provider));
     });
   });
 

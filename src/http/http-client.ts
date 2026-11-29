@@ -19,6 +19,12 @@ export interface HttpClient {
    * default deadline.
    */
   fetch(url: string | URL, init?: RequestInit): Promise<Response>;
+  /**
+   * The per-request deadline in milliseconds, for callers that cannot route
+   * through `fetch` (SDK clients) and enforce it with `withTimeout`. Optional
+   * so minimal `{ fetch }` stand-ins stay assignable.
+   */
+  readonly timeoutMs?: number;
 }
 
 export interface HttpClientOptions {
@@ -37,6 +43,7 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
   const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
 
   return {
+    timeoutMs,
     async fetch(url, init) {
       const transport = options.fetch ?? globalThis.fetch;
       const signal = init?.signal ?? AbortSignal.timeout(timeoutMs);
@@ -54,6 +61,35 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
       }
     },
   };
+}
+
+/**
+ * Race `promise` against a deadline: rejects with a retryable
+ * `ProviderError(TIMEOUT)` once `timeoutMs` passes. The timer is always
+ * cleared, so a settled call leaves no open handle behind.
+ */
+export async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  context: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        new ProviderError(
+          ProviderErrorCode.TIMEOUT,
+          `${context} timed out after ${timeoutMs}ms`,
+          true,
+        ),
+      );
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Shared default client for providers constructed without a context. */

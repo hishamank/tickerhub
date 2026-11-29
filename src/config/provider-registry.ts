@@ -15,8 +15,9 @@
  *
  * Ordering is per data type. A provider's rank is its explicit ConfigStore
  * `priority` if it has an override row, otherwise its position in the default
- * order for that data type. Lower ranks go first; ties fall back to the
- * default order, then to the reliability score.
+ * order for that data type. Lower ranks go first; on a tie an explicit
+ * priority beats a default position (so `priority: 0` outranks the default
+ * first), then the default order, then the reliability score.
  */
 
 import type { ConfigStore } from "../ports/config-store.js";
@@ -62,6 +63,8 @@ export interface ProviderRegistryOptions {
 interface Snapshot {
   providers: Map<string, ProviderMetadata>;
   loadedAt: number;
+  /** Order in which the store read began; a later read always wins. */
+  readSeq: number;
 }
 
 function fromDefinition(definition: ProviderDefinition): ProviderMetadata {
@@ -87,6 +90,7 @@ export class ProviderRegistry {
 
   private snapshot: Snapshot | null = null;
   private loading: Promise<Snapshot> | null = null;
+  private readSeq = 0;
   /** Override names already reported as lacking a definition. */
   private readonly reportedOrphans = new Set<string>();
 
@@ -110,11 +114,9 @@ export class ProviderRegistry {
     if (this.snapshot && Date.now() - this.snapshot.loadedAt < this.ttlMs) {
       return this.snapshot.providers;
     }
-    this.loading ??= this.readSnapshot().finally(() => {
-      this.loading = null;
-    });
+    const read = this.loading ?? this.beginRead();
     try {
-      this.snapshot = await this.loading;
+      return this.commit(await read).providers;
     } catch (error) {
       if (!this.snapshot) throw error;
       this.logger.warn(
@@ -128,10 +130,13 @@ export class ProviderRegistry {
     return this.snapshot.providers;
   }
 
-  /** Discard the snapshot and re-read the store now. */
+  /**
+   * Re-read the store now, without joining a read already in flight (it may
+   * predate the change being picked up). The current snapshot is replaced only
+   * once the read succeeds; on failure it keeps serving and this rejects.
+   */
   async refresh(): Promise<void> {
-    this.snapshot = null;
-    await this.load();
+    this.commit(await this.beginRead());
   }
 
   /**
@@ -157,6 +162,8 @@ export class ProviderRegistry {
         const byRank = (a.priority ?? aDefault) - (b.priority ?? bDefault);
         // `Infinity - Infinity` is NaN: two unranked providers are a tie.
         if (byRank < 0 || byRank > 0) return byRank;
+        const aExplicit = a.priority !== null;
+        if (aExplicit !== (b.priority !== null)) return aExplicit ? -1 : 1;
         if (aDefault !== bDefault) return aDefault < bDefault ? -1 : 1;
         if (a.reliabilityScore !== b.reliabilityScore) {
           return b.reliabilityScore - a.reliabilityScore;
@@ -183,7 +190,26 @@ export class ProviderRegistry {
     return [...providers.values()].filter((p) => p.enabled).map((p) => p.name);
   }
 
-  private async readSnapshot(): Promise<Snapshot> {
+  /** Start a store read that subsequent `load()` calls will share. */
+  private beginRead(): Promise<Snapshot> {
+    const read: Promise<Snapshot> = this.readSnapshot(++this.readSeq).finally(
+      () => {
+        if (this.loading === read) this.loading = null;
+      },
+    );
+    this.loading = read;
+    return read;
+  }
+
+  /** Install a snapshot unless a read that began later already landed. */
+  private commit(snapshot: Snapshot): Snapshot {
+    if (!this.snapshot || snapshot.readSeq >= this.snapshot.readSeq) {
+      this.snapshot = snapshot;
+    }
+    return this.snapshot;
+  }
+
+  private async readSnapshot(readSeq: number): Promise<Snapshot> {
     const providers = new Map<string, ProviderMetadata>();
     for (const [name, definition] of this.definitions) {
       providers.set(name, fromDefinition(definition));
@@ -218,7 +244,7 @@ export class ProviderRegistry {
     this.logger.info(
       `Provider registry loaded: ${providers.size} providers (${overrides} overridden)`,
     );
-    return { providers, loadedAt: Date.now() };
+    return { providers, loadedAt: Date.now(), readSeq };
   }
 
   private reportOrphan(name: string): void {

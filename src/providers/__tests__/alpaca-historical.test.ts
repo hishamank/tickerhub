@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { AlpacaProvider } from "../alpaca.js";
+import { ProviderError, ProviderErrorCode } from "../../types/provider.js";
 
 describe("AlpacaProvider — historical & health", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
@@ -69,17 +70,21 @@ describe("AlpacaProvider — historical & health", () => {
       ).rejects.toThrow("Alpaca authentication failed");
     });
 
-    it("should return empty array on 403", async () => {
+    it("should throw AUTHENTICATION_FAILED on 403 (plan-gated or bad key)", async () => {
       fetchMock.mockResolvedValue({ ok: false, status: 403 });
 
       const provider = new AlpacaProvider(validCredentials);
-      const result = await provider.fetchHistoricalPrices(
-        "AAPL",
-        new Date("2026-03-01"),
-        new Date("2026-03-28"),
-      );
+      const error: unknown = await provider
+        .fetchHistoricalPrices("AAPL", new Date("2026-03-01"), new Date("2026-03-28"))
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        );
 
-      expect(result).toEqual([]);
+      expect(error).toBeInstanceOf(ProviderError);
+      expect((error as ProviderError).code).toBe(
+        ProviderErrorCode.AUTHENTICATION_FAILED,
+      );
     });
 
     it("should return empty array on 422 (invalid symbol)", async () => {

@@ -12,7 +12,9 @@
  *               refetch fails or no provider answers, the retained entry is
  *               served flagged `stale` with a warning rather than nothing.
  *
- * Concurrent loads of one key are coalesced into a single fetch. A load that
+ * Concurrent loads of one key are coalesced into a single fetch (scoped by
+ * `coalesceKey`, when given, so callers with different credentials never share
+ * an in-flight result while still sharing the cached entry). A load that
  * could not get an answer from any provider (`cacheable: false`) is never
  * written, so an outage cannot overwrite good data or be cached as "no data".
  */
@@ -93,6 +95,9 @@ export class SwrCache {
   ): Promise<MarketDataResponse<T>> {
     const key = generateCacheKey(functionName, ...params);
     const ttl = this.resolveTTL(functionName, options);
+    const inFlightKey = options?.coalesceKey
+      ? `${key}\0${options.coalesceKey}`
+      : key;
     const startedAt = Date.now();
 
     const cached = await this.read<T>(key);
@@ -110,7 +115,7 @@ export class SwrCache {
         this.metrics.hits++;
         this.metrics.staleServes++;
         this.logger.debug(`Cache hit (stale, refreshing): ${key}`);
-        this.refreshInBackground(key, loader, ttl);
+        this.refreshInBackground(key, inFlightKey, loader, ttl);
         return fromCache(cached, startedAt, true);
       }
     }
@@ -119,7 +124,7 @@ export class SwrCache {
     this.metrics.misses++;
     let loaded: LoadResult<T>;
     try {
-      loaded = await this.refresh(key, loader, ttl);
+      loaded = await this.refresh(key, inFlightKey, loader, ttl);
     } catch (error) {
       if (!cached) throw error;
       this.logger.warn(`Fetch failed, returning stale cache: ${key}`, {
@@ -232,15 +237,17 @@ export class SwrCache {
   }
 
   /**
-   * Load and cache, coalescing concurrent loads of the same key. A forced
-   * refresh joins a refresh already in flight rather than starting another.
+   * Load and cache under `key`, coalescing concurrent loads that share
+   * `inFlightKey`. A forced refresh joins a refresh already in flight rather
+   * than starting another.
    */
   private refresh<T>(
     key: string,
+    inFlightKey: string,
     loader: () => Promise<LoadResult<T>>,
     ttl: TTLConfig,
   ): Promise<LoadResult<T>> {
-    const pending = this.inFlight.get(key);
+    const pending = this.inFlight.get(inFlightKey);
     if (pending) {
       this.logger.debug(`Request coalesced: ${key}`);
       return pending as Promise<LoadResult<T>>;
@@ -254,22 +261,24 @@ export class SwrCache {
         }
         return loaded;
       } finally {
-        this.inFlight.delete(key);
+        this.inFlight.delete(inFlightKey);
       }
     })();
 
-    this.inFlight.set(key, promise);
+    this.inFlight.set(inFlightKey, promise);
     return promise;
   }
 
   private refreshInBackground<T>(
     key: string,
+    inFlightKey: string,
     loader: () => Promise<LoadResult<T>>,
     ttl: TTLConfig,
   ): void {
-    this.metrics.backgroundRefreshes++;
+    // A stale read that joins a refresh already in flight starts nothing new.
+    if (!this.inFlight.has(inFlightKey)) this.metrics.backgroundRefreshes++;
     // Not awaited: the caller already has the stale value.
-    this.refresh(key, loader, ttl).catch((error) => {
+    this.refresh(key, inFlightKey, loader, ttl).catch((error) => {
       this.logger.warn(`Background refresh failed: ${key}`, { error });
     });
   }

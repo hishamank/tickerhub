@@ -67,6 +67,7 @@ export class ProviderAggregatorService {
       [symbol.toUpperCase()],
       () => this.aggregator.fetchQuote(symbol, userId),
       options,
+      userId,
     );
   }
 
@@ -105,6 +106,7 @@ export class ProviderAggregatorService {
       [symbol.toUpperCase(), { limit }],
       () => this.aggregator.fetchDividends(symbol, userId, limit),
       options,
+      userId,
     );
   }
 
@@ -120,6 +122,7 @@ export class ProviderAggregatorService {
       [symbol.toUpperCase()],
       () => this.aggregator.fetchEarnings(symbol, userId),
       options,
+      userId,
     );
   }
 
@@ -135,6 +138,7 @@ export class ProviderAggregatorService {
       [symbol.toUpperCase()],
       () => this.aggregator.fetchRatings(symbol, userId),
       options,
+      userId,
     );
   }
 
@@ -150,6 +154,7 @@ export class ProviderAggregatorService {
       [symbol.toUpperCase()],
       () => this.aggregator.fetchEvents(symbol, userId),
       options,
+      userId,
     );
   }
 
@@ -167,6 +172,7 @@ export class ProviderAggregatorService {
       [symbol.toUpperCase(), isoDay(from), isoDay(to)],
       () => this.aggregator.fetchHistoricalPrices(symbol, userId, from, to),
       options,
+      userId,
     );
   }
 
@@ -182,6 +188,7 @@ export class ProviderAggregatorService {
       [indicator.toUpperCase()],
       () => this.aggregator.fetchMacroIndicator(indicator, userId),
       options,
+      userId,
     );
   }
 
@@ -197,6 +204,7 @@ export class ProviderAggregatorService {
       [symbol.toUpperCase()],
       () => this.aggregator.fetchProfile(symbol, userId),
       options,
+      userId,
     );
   }
 
@@ -213,6 +221,7 @@ export class ProviderAggregatorService {
       [symbol.toUpperCase(), isoDay(expirationDate)],
       () => this.aggregator.fetchOptionChain(symbol, userId, expirationDate),
       options,
+      userId,
     );
   }
 
@@ -228,6 +237,7 @@ export class ProviderAggregatorService {
       [symbol.toUpperCase()],
       () => this.aggregator.fetchNews(symbol, userId),
       options,
+      userId,
     );
   }
 
@@ -242,6 +252,7 @@ export class ProviderAggregatorService {
       ["ALL"],
       () => this.aggregator.fetchIpoCalendar(userId),
       options,
+      userId,
     );
   }
 
@@ -257,6 +268,7 @@ export class ProviderAggregatorService {
       [query.toLowerCase()],
       () => this.aggregator.searchSymbols(query, userId),
       options,
+      userId,
     );
   }
 
@@ -272,6 +284,7 @@ export class ProviderAggregatorService {
       [symbol.toUpperCase()],
       () => this.aggregator.fetchInsiderTransactions(symbol, userId),
       options,
+      userId,
     );
   }
 
@@ -295,6 +308,7 @@ export class ProviderAggregatorService {
           interval,
         ),
       options,
+      userId,
     );
   }
 
@@ -310,6 +324,7 @@ export class ProviderAggregatorService {
       [direction],
       () => this.aggregator.fetchMarketMovers(direction, userId),
       options,
+      userId,
     );
   }
 

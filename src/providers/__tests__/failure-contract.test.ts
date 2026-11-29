@@ -94,11 +94,12 @@ describe("provider failure contract", () => {
       expect(await classify(name)).toBe("unauthorized");
     });
 
-    it("HTTP 403 → never counts against the breaker", async () => {
-      // A refusal (bad key or plan-gated endpoint) — or, for providers that
-      // degrade a plan-gated endpoint to an empty result, "no data".
+    it("HTTP 403 → unauthorized (a refusal, never a cacheable empty answer)", async () => {
+      // Bad key or plan-gated endpoint: the key cools down for that data type
+      // and the core falls back. Degrading it to "no data" would cache an
+      // authoritative empty result and skip stale-if-error.
       respondWith(403);
-      expect(["unauthorized", "no_data"]).toContain(await classify(name));
+      expect(await classify(name)).toBe("unauthorized");
     });
 
     it("HTTP 404 → no_data (an answer: the provider stays healthy)", async () => {

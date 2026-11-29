@@ -6,7 +6,10 @@
  * by this fingerprint instead.
  *
  * The derivation is a persisted format: `SqliteRateLimitStore` rows are keyed
- * by it, so changing it would orphan existing daily/monthly budgets.
+ * by it, so changing it would orphan existing daily/monthly budgets. Keys are
+ * serialized in sorted order so the fingerprint does not depend on property
+ * insertion order; for single-key and already-sorted credential sets this is
+ * byte-identical to the original `JSON.stringify(credentials)` derivation.
  */
 
 import { createHash } from "node:crypto";
@@ -19,7 +22,7 @@ export function credentialFingerprint(
 ): string {
   if (!credentials) return KEYLESS_FINGERPRINT;
   return createHash("sha256")
-    .update(JSON.stringify(credentials))
+    .update(JSON.stringify(credentials, Object.keys(credentials).sort()))
     .digest("hex")
     .slice(0, 16);
 }

@@ -6,6 +6,7 @@
  */
 
 import YahooFinance from "yahoo-finance2";
+import { DEFAULT_HTTP_TIMEOUT_MS, withTimeout } from "../http/http-client.js";
 import { BaseProvider } from "./base-provider.js";
 import type {
   ProviderContext,
@@ -66,6 +67,16 @@ export class YahooFinanceProvider extends BaseProvider {
     this.client = new ResolvedYahooFinance();
   }
 
+  /**
+   * Bound an SDK call by the injected HTTP deadline. The SDK does its own
+   * fetching (cookie/crumb included), so `HttpClient.fetch` cannot carry the
+   * deadline; without this a hung Yahoo call would stall the fallback chain.
+   */
+  private sdk<T>(call: Promise<T>, context: string): Promise<T> {
+    const timeoutMs = this.http.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
+    return withTimeout(call, timeoutMs, `Yahoo Finance ${context}`);
+  }
+
   /** Map SDK errors Yahoo-specifically first, then fall back to the default. */
   protected override handleHttpError(error: unknown, context: string): never {
     throw classifyYahooError(error) ?? super.handleHttpError(error, context);
@@ -79,7 +90,10 @@ export class YahooFinanceProvider extends BaseProvider {
 
     try {
       const normalizedSymbol = symbol.toUpperCase();
-      const quote = await this.client.quote(normalizedSymbol);
+      const quote = await this.sdk(
+        this.client.quote(normalizedSymbol),
+        `fetchQuote(${symbol})`,
+      );
 
       if (!quote) {
         throw new ProviderError(
@@ -123,11 +137,11 @@ export class YahooFinanceProvider extends BaseProvider {
       const normalizedSymbol = symbol.toUpperCase();
 
       // Use historical data endpoint for dividends
-      const result = await this.client.historical(normalizedSymbol, {
+      const result = await this.sdk(this.client.historical(normalizedSymbol, {
         period1: startDate || new Date(Date.now() - 365 * 24 * 60 * 60 * 1000), // Default: 1 year ago
         period2: endDate || new Date(),
         events: "dividends",
-      });
+      }), `fetchDividends(${symbol})`);
 
       if (!result || !Array.isArray(result) || result.length === 0) {
         return []; // No dividends found (not an error)
@@ -155,11 +169,11 @@ export class YahooFinanceProvider extends BaseProvider {
       const normalizedSymbol = symbol.toUpperCase();
 
       // Use historical data endpoint for splits
-      const result = await this.client.historical(normalizedSymbol, {
+      const result = await this.sdk(this.client.historical(normalizedSymbol, {
         period1: new Date(Date.now() - 5 * 365 * 24 * 60 * 60 * 1000), // 5 years ago
         period2: new Date(),
         events: "split",
-      });
+      }), `fetchEvents(${symbol})`);
 
       if (!result || !Array.isArray(result) || result.length === 0) {
         return []; // No events found
@@ -193,9 +207,9 @@ export class YahooFinanceProvider extends BaseProvider {
       const normalizedSymbol = symbol.toUpperCase();
 
       // Use quoteSummary to get earnings calendar
-      const result = await this.client.quoteSummary(normalizedSymbol, {
+      const result = await this.sdk(this.client.quoteSummary(normalizedSymbol, {
         modules: ["earningsHistory", "earningsTrend"],
-      });
+      }), `fetchEarnings(${symbol})`);
 
       const earnings: EarningsData[] = [];
 
@@ -267,11 +281,11 @@ export class YahooFinanceProvider extends BaseProvider {
     try {
       const normalizedSymbol = symbol.toUpperCase();
 
-      const result = await this.client.historical(normalizedSymbol, {
+      const result = await this.sdk(this.client.historical(normalizedSymbol, {
         period1: startDate,
         period2: endDate,
         interval: "1d",
-      });
+      }), `fetchHistoricalPrices(${symbol})`);
 
       if (!result || !Array.isArray(result) || result.length === 0) {
         return []; // No historical data found
@@ -291,9 +305,9 @@ export class YahooFinanceProvider extends BaseProvider {
 
     try {
       const normalizedSymbol = symbol.toUpperCase();
-      const result = await this.client.quoteSummary(normalizedSymbol, {
+      const result = await this.sdk(this.client.quoteSummary(normalizedSymbol, {
         modules: ["assetProfile", "price", "defaultKeyStatistics"],
-      });
+      }), `fetchProfile(${symbol})`);
       if (!result) return null;
 
       return validateData(
@@ -315,7 +329,7 @@ export class YahooFinanceProvider extends BaseProvider {
   override async healthCheck(): Promise<boolean> {
     try {
       // Try to fetch a well-known symbol (Apple) as a health check
-      await this.client.quote("AAPL");
+      await this.sdk(this.client.quote("AAPL"), "healthCheck");
       return true;
     } catch (error) {
       this.logger.error("Health check failed:", error);

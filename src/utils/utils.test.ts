@@ -52,4 +52,9 @@ describe("credentialFingerprint", () => {
     // sha256('{"api_key":"k1"}') truncated to 16 hex chars.
     expect(credentialFingerprint({ api_key: "k1" })).toBe("4ae954e6082fe38c");
   });
+
+  it("does not depend on the credentials' key order", () => {
+    const ordered = credentialFingerprint({ api_key: "k", api_secret: "s" });
+    expect(credentialFingerprint({ api_secret: "s", api_key: "k" })).toBe(ordered);
+  });
 });

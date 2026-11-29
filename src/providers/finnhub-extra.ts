@@ -18,7 +18,7 @@ import {
   InsiderTransactionSchema,
   validateData,
 } from "../types/validation.js";
-import { mapFinnhubError } from "./finnhub-mappers.js";
+import { handleHttpError } from "./provider-utils.js";
 import type {
   FinnhubNews,
   FinnhubIpoResponse,
@@ -63,7 +63,7 @@ export async function finnhubNews(
       ),
     );
   } catch (error) {
-    return mapFinnhubError(error, `fetchNews(${symbol})`);
+    return handleHttpError(error, `fetchNews(${symbol})`);
   }
 }
 
@@ -93,7 +93,7 @@ export async function finnhubIpoCalendar(
       ),
     );
   } catch (error) {
-    return mapFinnhubError(error, "fetchIpoCalendar");
+    return handleHttpError(error, "fetchIpoCalendar");
   }
 }
 
@@ -116,7 +116,7 @@ export async function finnhubSearch(
       ),
     );
   } catch (error) {
-    return mapFinnhubError(error, `searchSymbols(${query})`);
+    return handleHttpError(error, `searchSymbols(${query})`);
   }
 }
 
@@ -147,6 +147,6 @@ export async function finnhubInsider(
       ),
     );
   } catch (error) {
-    return mapFinnhubError(error, `fetchInsiderTransactions(${symbol})`);
+    return handleHttpError(error, `fetchInsiderTransactions(${symbol})`);
   }
 }

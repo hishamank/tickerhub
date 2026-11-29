@@ -66,6 +66,55 @@ describe("SwrCache", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  it("counts one background refresh for concurrent stale reads", async () => {
+    vi.useFakeTimers();
+    await swr.get("getQuote", ["AAPL"], async () => ({ price: 1 }), OPTS);
+    vi.advanceTimersByTime(11_000); // stale, not expired
+    swr.resetStats();
+
+    let resolve!: (v: { price: number }) => void;
+    const deferred = new Promise<{ price: number }>((r) => (resolve = r));
+    const fetcher = vi.fn(() => deferred);
+    const reads = await Promise.all(
+      [1, 2, 3].map(() => swr.get("getQuote", ["AAPL"], fetcher, OPTS)),
+    );
+    expect(reads.every((r) => r.metadata.stale)).toBe(true);
+
+    resolve({ price: 2 });
+    await swr.drain();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(await swr.getStats()).toMatchObject({
+      staleServes: 3,
+      backgroundRefreshes: 1,
+    });
+  });
+
+  it("coalesces concurrent misses only within the same coalesceKey", async () => {
+    const pending: Array<(v: { price: number }) => void> = [];
+    const fetcher = vi.fn(
+      () => new Promise<{ price: number }>((r) => pending.push(r)),
+    );
+    const load = (coalesceKey: string) =>
+      swr.get("getQuote", ["AAPL"], fetcher, { ...OPTS, coalesceKey });
+
+    const a1 = load("alice");
+    const a2 = load("alice");
+    const b = load("bob");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fetcher).toHaveBeenCalledTimes(2); // one per coalesceKey
+
+    pending[0]?.({ price: 1 });
+    pending[1]?.({ price: 2 });
+    const [r1, r2, r3] = await Promise.all([a1, a2, b]);
+    expect(r1.data).toEqual(r2.data); // alice's two loads shared one fetch
+    expect(r3.metadata.source).toBe("provider");
+
+    // The cache entry itself is shared: a third caller gets a hit.
+    const hit = await load("carol");
+    expect(hit.metadata.source).toBe("cache");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
   it("throws on fetch error when no cache exists", async () => {
     const fetcher = vi.fn(async () => {
       throw new Error("boom");

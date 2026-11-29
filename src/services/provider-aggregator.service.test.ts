@@ -98,6 +98,37 @@ describe("ProviderAggregatorService", () => {
     expect(fetchQuote).toHaveBeenCalledTimes(2); // retried, not served from cache
   });
 
+  it("does not hand one user's unanswered miss to a concurrent user", async () => {
+    const pending: Array<() => void> = [];
+    const fetchQuote = vi.fn(async (_symbol: string, userId: string) => {
+      await new Promise<void>((r) => pending.push(r));
+      return userId === "no-keys"
+        ? unanswered<QuoteData | null>(null, [
+            { provider: "finnhub", outcome: "skipped", reason: "missing_credentials" },
+          ])
+        : answered<QuoteData | null>(quote(7), "finnhub");
+    });
+    const { service } = build({ fetchQuote } as Partial<SmartAggregator>);
+
+    const withoutKeys = service.getQuote("AAPL", "no-keys");
+    const withKeys = service.getQuote("AAPL", "has-keys");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fetchQuote).toHaveBeenCalledTimes(2); // not coalesced across users
+    pending.forEach((release) => release());
+
+    const [a, b] = await Promise.all([withoutKeys, withKeys]);
+    expect(a.data).toBeNull();
+    expect(a.metadata.warnings?.[0]).toContain("missing_credentials");
+    expect(b.data?.price).toBe(7);
+    expect(b.metadata.servedBy).toBe("finnhub");
+
+    // The good answer is cached for everyone, including the keyless user.
+    const later = await service.getQuote("AAPL", "no-keys");
+    expect(later.metadata.source).toBe("cache");
+    expect(later.data?.price).toBe(7);
+    expect(fetchQuote).toHaveBeenCalledTimes(2);
+  });
+
   it("serves the last good value when providers go down after it expired", async () => {
     vi.useFakeTimers();
     try {

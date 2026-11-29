@@ -13,7 +13,6 @@ import type {
   HistoricalPrice,
   CompanyProfile,
 } from "../types/index.js";
-import { handleHttpError } from "./provider-utils.js";
 import type {
   FinnhubQuote,
   FinnhubDividend,
@@ -32,15 +31,6 @@ function clean<T extends Record<string, unknown>>(obj: T): T {
     if (v === undefined || v === null || v === "") delete obj[k];
   }
   return obj;
-}
-
-/**
- * Normalize a failed Finnhub call to a ProviderError. HTTP statuses are mapped
- * where the response is read (`FinnhubProvider.get`); this covers what is left:
- * transport and parsing failures.
- */
-export function mapFinnhubError(error: unknown, context: string): never {
-  handleHttpError(error, context);
 }
 
 function isSameDay(a: Date, b: Date): boolean {

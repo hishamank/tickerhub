@@ -12,7 +12,9 @@
  * key's plan does not include — which says nothing about the endpoints it does.
  *
  * Cooldowns are process-local: they bridge the gap until the provider would
- * accept the credential again, not durable state.
+ * accept the credential again, not durable state. The map is bounded, since
+ * per-user credentials make the key space open-ended: past `maxEntries` it
+ * drops expired cooldowns, then the oldest ones, down to the cap.
  */
 
 import type { ProviderCredentials } from "../ports/credential-provider.js";
@@ -32,15 +34,26 @@ export interface CooldownTarget {
   scope?: string;
 }
 
+const DEFAULT_MAX_ENTRIES = 2000;
+
 export class ProviderCooldowns {
   private readonly cooldowns = new Map<string, Cooldown>();
+  private readonly maxEntries: number;
+
+  constructor(maxEntries: number = DEFAULT_MAX_ENTRIES) {
+    this.maxEntries = Math.max(1, maxEntries);
+  }
 
   /** Block the target for `seconds`. */
   start(target: CooldownTarget, seconds: number, reason: CooldownReason): void {
-    this.cooldowns.set(this.key(target), {
+    const key = this.key(target);
+    // Re-insert so the map's iteration order tracks recency.
+    this.cooldowns.delete(key);
+    this.cooldowns.set(key, {
       until: Date.now() + Math.max(0, seconds) * 1000,
       reason,
     });
+    if (this.cooldowns.size > this.maxEntries) this.evict();
   }
 
   /**
@@ -56,6 +69,23 @@ export class ProviderCooldowns {
 
   clear(): void {
     this.cooldowns.clear();
+  }
+
+  /** Number of cooldowns held (including not-yet-swept expired ones). */
+  get size(): number {
+    return this.cooldowns.size;
+  }
+
+  /** Drop expired cooldowns, then the oldest ones, down to the cap. */
+  private evict(): void {
+    const now = Date.now();
+    for (const [key, cooldown] of this.cooldowns) {
+      if (now >= cooldown.until) this.cooldowns.delete(key);
+    }
+    for (const key of this.cooldowns.keys()) {
+      if (this.cooldowns.size <= this.maxEntries) break;
+      this.cooldowns.delete(key);
+    }
   }
 
   private lookup(key: string): CooldownReason | null {

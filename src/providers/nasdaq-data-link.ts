@@ -20,6 +20,7 @@ import type {
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import { MacroIndicatorDataSchema } from "../types/macro.js";
 import { validateData } from "../types/validation.js";
+import { httpStatusError } from "./provider-utils.js";
 
 
 const FRED_SERIES_METADATA: Record<
@@ -119,24 +120,20 @@ export class NasdaqDataLinkProvider extends BaseProvider {
     return `${BASE_URL}/${seriesId}.json?api_key=${this.apiKey}&rows=2&order=desc`;
   }
 
+  /**
+   * 400 means a bad key here (Nasdaq rejects malformed keys that way) and a
+   * 404 is a missing series, logged and skipped; every other status takes the
+   * shared mapping, so a 429 honours `Retry-After`.
+   */
   private handleApiError(
     response: Response,
     seriesId: string,
   ): never | null {
-    if (response.status === 400 || response.status === 401 || response.status === 403) {
+    if (response.status === 400) {
       throw new ProviderError(
         ProviderErrorCode.AUTHENTICATION_FAILED,
         "Nasdaq Data Link API key is invalid or expired",
         false,
-      );
-    }
-
-    if (response.status === 429) {
-      throw new ProviderError(
-        ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-        "Nasdaq Data Link rate limit exceeded",
-        true,
-        60,
       );
     }
 
@@ -145,11 +142,7 @@ export class NasdaqDataLinkProvider extends BaseProvider {
       return null;
     }
 
-    throw new ProviderError(
-      ProviderErrorCode.PROVIDER_ERROR,
-      `Nasdaq Data Link API returned ${response.status} for ${seriesId}`,
-      true,
-    );
+    throw httpStatusError("Nasdaq Data Link", response);
   }
 
   private parseResponse(

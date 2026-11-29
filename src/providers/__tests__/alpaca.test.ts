@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { AlpacaProvider, alpacaDefinition } from "../alpaca.js";
+import { ProviderError, ProviderErrorCode } from "../../types/provider.js";
 
 describe("AlpacaProvider", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
@@ -115,13 +116,19 @@ describe("AlpacaProvider", () => {
       );
     });
 
-    it("should return null on 403 response", async () => {
+    it("should throw AUTHENTICATION_FAILED on 403 (plan-gated or bad key)", async () => {
       fetchMock.mockResolvedValue({ ok: false, status: 403 });
 
       const provider = new AlpacaProvider(validCredentials);
-      const result = await provider.fetchQuote("AAPL");
+      const error: unknown = await provider.fetchQuote("AAPL").then(
+        () => undefined,
+        (e: unknown) => e,
+      );
 
-      expect(result).toBeNull();
+      expect(error).toBeInstanceOf(ProviderError);
+      expect((error as ProviderError).code).toBe(
+        ProviderErrorCode.AUTHENTICATION_FAILED,
+      );
     });
 
     it("should throw on 401 (invalid credentials)", async () => {

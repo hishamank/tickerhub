@@ -5,8 +5,9 @@
  * Requires API key.
  *
  * Thin HTTP/orchestration layer: response shapes live in `fmp-types.ts` and
- * pure transforms + status handling in `fmp-mappers.ts`. 403 responses degrade
- * to empty results so the aggregator can fall back to other providers.
+ * pure transforms + status handling in `fmp-mappers.ts`. A 403 (bad key or
+ * plan-gated endpoint) throws `AUTHENTICATION_FAILED`, so the aggregator cools
+ * the key down for that data type and falls back to other providers.
  */
 
 import { ConfigurationError } from "../errors/index.js";
@@ -57,7 +58,7 @@ import type {
   FMPProfile,
 } from "./fmp-types.js";
 import {
-  fmpForbiddenOrThrow,
+  assertFmpOk,
   mapQuote,
   mapDividends,
   mapEarnings,
@@ -80,7 +81,6 @@ export class FMPProvider extends BaseProvider {
       this.http.fetch(
         `${this.host}${apiPath}${apiPath.includes("?") ? "&" : "?"}apikey=${this.apiKey}`,
       ),
-    logger: this.logger,
   };
 
   constructor(
@@ -102,7 +102,7 @@ export class FMPProvider extends BaseProvider {
       const response = await this.http.fetch(
         `${this.baseUrl}/quote/${normalizedSymbol}?apikey=${this.apiKey}`,
       );
-      if (fmpForbiddenOrThrow(response, "quote", symbol, this.logger)) return null;
+      assertFmpOk(response, normalizedSymbol);
 
       const data = (await response.json()) as
         | FMPQuoteResponse[]
@@ -150,7 +150,7 @@ export class FMPProvider extends BaseProvider {
       const response = await this.http.fetch(
         `${this.baseUrl}/historical-price-full/stock_dividend/${normalizedSymbol}?apikey=${this.apiKey}`,
       );
-      if (fmpForbiddenOrThrow(response, "dividends", symbol, this.logger)) return [];
+      assertFmpOk(response, normalizedSymbol);
 
       const data = (await response.json()) as FMPDividendHistory;
       if (!data.historical || !Array.isArray(data.historical)) return [];
@@ -170,7 +170,7 @@ export class FMPProvider extends BaseProvider {
       const response = await this.http.fetch(
         `${this.baseUrl}/earnings-calendar/${normalizedSymbol}?apikey=${this.apiKey}`,
       );
-      if (fmpForbiddenOrThrow(response, "earnings", symbol, this.logger)) return [];
+      assertFmpOk(response, normalizedSymbol);
 
       const data = (await response.json()) as FMPEarningsItem[];
       if (!Array.isArray(data) || data.length === 0) return [];
@@ -190,7 +190,7 @@ export class FMPProvider extends BaseProvider {
       const response = await this.http.fetch(
         `${this.baseUrl}/rating/${normalizedSymbol}?apikey=${this.apiKey}`,
       );
-      if (fmpForbiddenOrThrow(response, "ratings", symbol, this.logger)) return null;
+      assertFmpOk(response, normalizedSymbol);
 
       const data = (await response.json()) as FMPRating[];
       const latest = data?.[0];
@@ -223,7 +223,7 @@ export class FMPProvider extends BaseProvider {
       const response = await this.http.fetch(
         `${this.baseUrl}/historical-price-full/${normalizedSymbol}?from=${from}&to=${to}&apikey=${this.apiKey}`,
       );
-      if (fmpForbiddenOrThrow(response, "historical prices", symbol, this.logger)) return [];
+      assertFmpOk(response, normalizedSymbol);
 
       const data = (await response.json()) as FMPHistoricalResponse;
       if (!data.historical || !Array.isArray(data.historical)) return [];
@@ -240,7 +240,7 @@ export class FMPProvider extends BaseProvider {
       const response = await this.http.fetch(
         `${this.baseUrl}/profile/${normalizedSymbol}?apikey=${this.apiKey}`,
       );
-      if (fmpForbiddenOrThrow(response, "profile", symbol, this.logger)) return null;
+      assertFmpOk(response, normalizedSymbol);
 
       const data = (await response.json()) as FMPProfile[];
       const profile = Array.isArray(data) ? data[0] : undefined;

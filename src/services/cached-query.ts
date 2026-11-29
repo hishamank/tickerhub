@@ -12,8 +12,8 @@ import type {
   ProviderAttempt,
   QueryResult,
 } from "../aggregator/provider-query-engine.js";
-import type { LoadResult } from "../types/cache.js";
-import type { MarketDataResponse } from "../types/provider.js";
+import type { LoadResult, SwrOptions } from "../types/cache.js";
+import { SYSTEM_USER, type MarketDataResponse } from "../types/provider.js";
 
 /** Options every cached service method accepts. */
 export interface CachedQueryOptions {
@@ -52,19 +52,30 @@ export function toLoadResult<T>(result: QueryResult<T>): LoadResult<T> {
   };
 }
 
-/** Serve `query` through the SWR cache under `operation`'s TTL policy. */
+/**
+ * Serve `query` through the SWR cache under `operation`'s TTL policy.
+ *
+ * `userId` scopes request coalescing: the cache entry is shared by everyone,
+ * but a concurrent miss only joins an in-flight fetch made for the same user,
+ * since another user's credentials may produce a different (or no) answer.
+ */
 export function cachedQuery<T>(
   cache: SwrCache,
   operation: OperationName,
   key: unknown[],
   query: () => Promise<QueryResult<T>>,
-  options?: CachedQueryOptions,
+  options: CachedQueryOptions | undefined,
+  userId: string,
 ): Promise<MarketDataResponse<T>> {
+  const swrOptions: SwrOptions = {
+    ...(options?.forceRefresh && { forceRefresh: true }),
+    ...(userId !== SYSTEM_USER && { coalesceKey: userId }),
+  };
   return cache.load(
     operation,
     key,
     async () => toLoadResult(await query()),
-    options?.forceRefresh ? { forceRefresh: true } : undefined,
+    swrOptions,
   );
 }
 

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
+import { ProviderErrorCode } from "../../types/provider.js";
 import { NasdaqDataLinkProvider, nasdaqDataLinkDefinition } from "../nasdaq-data-link.js";
 
 describe("NasdaqDataLinkProvider", () => {
@@ -179,9 +180,11 @@ describe("NasdaqDataLinkProvider", () => {
         status: 401,
       });
 
-      await expect(provider.fetchMacroIndicator("GDP")).rejects.toThrow(
-        "Nasdaq Data Link API key is invalid or expired",
-      );
+      await expect(provider.fetchMacroIndicator("GDP")).rejects.toMatchObject({
+        code: ProviderErrorCode.AUTHENTICATION_FAILED,
+        retryable: false,
+        message: "Nasdaq Data Link authentication failed - check API key",
+      });
     });
 
     it("should throw on 403 (forbidden)", async () => {
@@ -190,9 +193,11 @@ describe("NasdaqDataLinkProvider", () => {
         status: 403,
       });
 
-      await expect(provider.fetchMacroIndicator("GDP")).rejects.toThrow(
-        "Nasdaq Data Link API key is invalid or expired",
-      );
+      await expect(provider.fetchMacroIndicator("GDP")).rejects.toMatchObject({
+        code: ProviderErrorCode.AUTHENTICATION_FAILED,
+        retryable: false,
+        message: "Nasdaq Data Link authentication failed - check API key",
+      });
     });
 
     it("should throw on 429 (rate limit)", async () => {
@@ -204,6 +209,29 @@ describe("NasdaqDataLinkProvider", () => {
       await expect(provider.fetchMacroIndicator("GDP")).rejects.toThrow(
         "Nasdaq Data Link rate limit exceeded",
       );
+    });
+
+    it("should honour Retry-After on 429", async () => {
+      fetchMock.mockResolvedValue(
+        new Response("slow down", {
+          status: 429,
+          headers: { "Retry-After": "90" },
+        }),
+      );
+
+      await expect(provider.fetchMacroIndicator("GDP")).rejects.toMatchObject({
+        code: ProviderErrorCode.RATE_LIMIT_EXCEEDED,
+        retryable: true,
+        retryAfter: 90,
+      });
+    });
+
+    it("should map 5xx to a retryable error", async () => {
+      fetchMock.mockResolvedValue({ ok: false, status: 503 });
+
+      await expect(provider.fetchMacroIndicator("GDP")).rejects.toMatchObject({
+        retryable: true,
+      });
     });
 
     it("should use known metadata for FEDFUNDS", async () => {

@@ -2,7 +2,8 @@
  * FMP extended capabilities (news, IPO calendar, search, insider trades,
  * market movers, forex rate). Kept out of the provider class to respect the
  * file-size cap. Each function takes a bound fetcher that prepends the host and
- * appends the API key, and degrades to empty/null on 403 (paid-plan) responses.
+ * appends the API key. Any non-OK status throws the standard provider error; a
+ * 403 (bad key or paid-plan endpoint) is an `AUTHENTICATION_FAILED` refusal.
  */
 
 import type {
@@ -22,14 +23,12 @@ import {
   ForexRateSchema,
   validateData,
 } from "../types/validation.js";
-import type { Logger } from "../ports/logger.js";
-import { fmpForbiddenOrThrow } from "./fmp-mappers.js";
+import { assertFmpOk } from "./fmp-mappers.js";
 
 /** Bound FMP fetcher: takes an `/api/vN/...` path, returns the raw Response. */
 export interface FmpApi {
   /** GET an FMP path (the provider appends the API key). */
   get(apiPath: string): Promise<Response>;
-  logger: Logger;
 }
 
 interface FmpNewsItem {
@@ -80,12 +79,12 @@ interface FmpFxQuote {
 }
 
 export async function fmpNews(
-  { get, logger }: FmpApi,
+  { get }: FmpApi,
   symbol: string,
 ): Promise<NewsArticle[]> {
   const sym = symbol.toUpperCase();
   const res = await get(`/api/v3/stock_news?tickers=${sym}&limit=50`);
-  if (fmpForbiddenOrThrow(res, "news", symbol, logger)) return [];
+  assertFmpOk(res, sym);
   const data = (await res.json()) as FmpNewsItem[];
   if (!Array.isArray(data)) return [];
   return data.map((n) =>
@@ -105,9 +104,9 @@ export async function fmpNews(
   );
 }
 
-export async function fmpIpoCalendar({ get, logger }: FmpApi): Promise<IpoEvent[]> {
+export async function fmpIpoCalendar({ get }: FmpApi): Promise<IpoEvent[]> {
   const res = await get(`/api/v3/ipo_calendar`);
-  if (fmpForbiddenOrThrow(res, "ipo calendar", "", logger)) return [];
+  assertFmpOk(res);
   const data = (await res.json()) as FmpIpoItem[];
   if (!Array.isArray(data)) return [];
   return data.map((i) =>
@@ -127,11 +126,11 @@ export async function fmpIpoCalendar({ get, logger }: FmpApi): Promise<IpoEvent[
 }
 
 export async function fmpSearch(
-  { get, logger }: FmpApi,
+  { get }: FmpApi,
   query: string,
 ): Promise<SymbolSearchResult[]> {
   const res = await get(`/api/v3/search?query=${encodeURIComponent(query)}&limit=25`);
-  if (fmpForbiddenOrThrow(res, "search", query, logger)) return [];
+  assertFmpOk(res);
   const data = (await res.json()) as FmpSearchItem[];
   if (!Array.isArray(data)) return [];
   return data.map((r) =>
@@ -149,12 +148,12 @@ export async function fmpSearch(
 }
 
 export async function fmpInsider(
-  { get, logger }: FmpApi,
+  { get }: FmpApi,
   symbol: string,
 ): Promise<InsiderTransaction[]> {
   const sym = symbol.toUpperCase();
   const res = await get(`/api/v4/insider-trading?symbol=${sym}&page=0`);
-  if (fmpForbiddenOrThrow(res, "insider trading", symbol, logger)) return [];
+  assertFmpOk(res, sym);
   const data = (await res.json()) as FmpInsiderItem[];
   if (!Array.isArray(data)) return [];
   return data.map((t) =>
@@ -174,11 +173,11 @@ export async function fmpInsider(
 }
 
 export async function fmpMovers(
-  { get, logger }: FmpApi,
+  { get }: FmpApi,
   direction: "gainers" | "losers" | "actives",
 ): Promise<MarketMover[]> {
   const res = await get(`/api/v3/stock_market/${direction}`);
-  if (fmpForbiddenOrThrow(res, "movers", direction, logger)) return [];
+  assertFmpOk(res);
   const data = (await res.json()) as FmpMoverItem[];
   if (!Array.isArray(data)) return [];
   return data.map((m) =>
@@ -197,13 +196,13 @@ export async function fmpMovers(
 }
 
 export async function fmpForexRate(
-  { get, logger }: FmpApi,
+  { get }: FmpApi,
   from: string,
   to: string,
 ): Promise<ForexRate | null> {
   const pair = `${from.toUpperCase()}${to.toUpperCase()}`;
   const res = await get(`/api/v3/quote/${pair}`);
-  if (fmpForbiddenOrThrow(res, "forex rate", pair, logger)) return null;
+  assertFmpOk(res, pair);
   const data = (await res.json()) as FmpFxQuote[];
   const quote = Array.isArray(data) ? data[0] : undefined;
   if (!quote || quote.price == null) return null;

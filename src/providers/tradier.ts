@@ -44,6 +44,7 @@ import {
   toTradierNumber,
   toTradierTradeDate,
 } from "./tradier-utils.js";
+import { httpStatusError } from "./provider-utils.js";
 
 
 export class TradierProvider extends BaseProvider {
@@ -203,7 +204,13 @@ export class TradierProvider extends BaseProvider {
       });
 
       if (!response.ok) {
-        throw this.mapHttpError(response.status);
+        throw response.status === 400
+          ? new ProviderError(
+            ProviderErrorCode.INVALID_REQUEST,
+            "Tradier request was invalid",
+            false,
+          )
+          : httpStatusError("Tradier", response);
       }
 
       return await response.json() as T;
@@ -214,47 +221,6 @@ export class TradierProvider extends BaseProvider {
       });
       return this.handleHttpError(error, context);
     }
-  }
-
-  private mapHttpError(status: number): ProviderError {
-    if (status === 400) {
-      return new ProviderError(
-        ProviderErrorCode.INVALID_REQUEST,
-        "Tradier request was invalid",
-        false,
-      );
-    }
-
-    if (status === 401 || status === 403) {
-      return new ProviderError(
-        ProviderErrorCode.AUTHENTICATION_FAILED,
-        "Tradier authentication failed - check API key",
-        false,
-      );
-    }
-
-    if (status === 404) {
-      return new ProviderError(
-        ProviderErrorCode.SYMBOL_NOT_FOUND,
-        "Tradier symbol not found",
-        false,
-      );
-    }
-
-    if (status === 429) {
-      return new ProviderError(
-        ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-        "Tradier rate limit exceeded",
-        true,
-        60,
-      );
-    }
-
-    return new ProviderError(
-      ProviderErrorCode.PROVIDER_ERROR,
-      `Tradier API returned ${status}`,
-      status >= 500,
-    );
   }
 
   private toOptionContract(

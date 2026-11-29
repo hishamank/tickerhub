@@ -334,6 +334,54 @@ describe("SmartAggregator", () => {
     expect(quoteResult.data?.price).toBe(9); // quotes are unaffected
   });
 
+  it.each([
+    ["RATE_LIMIT_EXCEEDED", ProviderErrorCode.RATE_LIMIT_EXCEEDED],
+    ["AUTHENTICATION_FAILED", ProviderErrorCode.AUTHENTICATION_FAILED],
+  ])("does not degrade provider health on repeated %s", async (_, code) => {
+    const fetchQuote = vi.fn(async () => {
+      throw new ProviderError(code, "credential refused");
+    });
+    const { aggregator, healthMonitor } = buildCore({
+      definitions: [fakeDefinition("p1", { fetchQuote })],
+    });
+
+    for (let i = 0; i < 8; i++) {
+      await aggregator.fetchQuote("AAPL");
+      aggregator.resetRateLimits(); // lift the cooldown so the key is retried
+    }
+
+    expect(fetchQuote).toHaveBeenCalledTimes(8);
+    expect(healthMonitor.getMetrics("p1")?.failureCount ?? 0).toBe(0);
+    expect(aggregator.getProviderHealth("p1")).toMatchObject({
+      status: "enabled",
+      successRate: 1,
+    });
+  });
+
+  it("still degrades provider health on repeated unavailability", async () => {
+    let call = 0;
+    const fetchQuote = vi.fn(async () => {
+      throw new ProviderError(
+        call++ % 2 === 0
+          ? ProviderErrorCode.NETWORK_ERROR
+          : ProviderErrorCode.TIMEOUT,
+        "unreachable",
+      );
+    });
+    const { aggregator, healthMonitor } = buildCore({
+      definitions: [fakeDefinition("p1", { fetchQuote })],
+      circuitBreaker: { failureThreshold: 100 }, // isolate health from the breaker
+    });
+
+    for (let i = 0; i < 6; i++) await aggregator.fetchQuote("AAPL");
+
+    expect(healthMonitor.getMetrics("p1")?.failureCount).toBe(6);
+    expect(aggregator.getProviderHealth("p1")).toMatchObject({
+      status: "degraded",
+      successRate: 0,
+    });
+  });
+
   it("resetRateLimits clears quota usage and credential cooldowns", async () => {
     let throttle = true;
     const fetchQuote = vi.fn(async () => {

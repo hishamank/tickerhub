@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // Mock the yahoo-finance2 library before importing the provider. The provider
 // instantiates the default export at module load, so the mock must supply a
@@ -18,6 +18,7 @@ vi.mock("yahoo-finance2", () => ({
 
 import { ProviderErrorCode } from "../../types/provider.js";
 import { classifyProviderFailure } from "../../errors/provider-error.js";
+import { createHttpClient } from "../../http/http-client.js";
 import { YahooFinanceProvider, yahooFinanceDefinition } from "../yahoo-finance.js";
 
 describe("YahooFinanceProvider", () => {
@@ -25,6 +26,68 @@ describe("YahooFinanceProvider", () => {
     quoteFn.mockReset();
     historicalFn.mockReset();
     quoteSummaryFn.mockReset();
+  });
+
+  describe("deadline", () => {
+    afterEach(() => vi.useRealTimers());
+
+    it("rejects a hung Yahoo call with a retryable TIMEOUT after the HTTP deadline", async () => {
+      vi.useFakeTimers();
+      quoteFn.mockReturnValue(new Promise(() => {}));
+      const provider = new YahooFinanceProvider(null, {
+        http: createHttpClient({ timeoutMs: 500 }),
+      });
+
+      const pending = provider.fetchQuote("AAPL");
+      const assertion = expect(pending).rejects.toMatchObject({
+        code: ProviderErrorCode.TIMEOUT,
+        retryable: true,
+      });
+      await vi.advanceTimersByTimeAsync(499);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await assertion;
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("bounds every SDK call, including the health check", async () => {
+      vi.useFakeTimers();
+      quoteFn.mockReturnValue(new Promise(() => {}));
+      historicalFn.mockReturnValue(new Promise(() => {}));
+      quoteSummaryFn.mockReturnValue(new Promise(() => {}));
+      const provider = new YahooFinanceProvider(null, {
+        http: createHttpClient({ timeoutMs: 100 }),
+      });
+
+      const calls = [
+        provider.fetchDividends("AAPL"),
+        provider.fetchEvents("AAPL"),
+        provider.fetchEarnings("AAPL"),
+        provider.fetchHistoricalPrices("AAPL", new Date(0), new Date(1)),
+        provider.fetchProfile("AAPL"),
+      ].map((call) =>
+        expect(call).rejects.toMatchObject({ code: ProviderErrorCode.TIMEOUT }),
+      );
+      const health = provider.healthCheck();
+      await vi.advanceTimersByTimeAsync(100);
+      await Promise.all(calls);
+      expect(await health).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("falls back to the default deadline for a client that does not expose one", async () => {
+      vi.useFakeTimers();
+      quoteFn.mockReturnValue(new Promise(() => {}));
+      const provider = new YahooFinanceProvider(null, {
+        http: { fetch: (url, init) => fetch(url, init) },
+      });
+
+      const assertion = expect(provider.fetchQuote("AAPL")).rejects.toMatchObject({
+        code: ProviderErrorCode.TIMEOUT,
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await assertion;
+    });
   });
 
   it("exposes correct metadata and needs no key", () => {

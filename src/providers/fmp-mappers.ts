@@ -1,11 +1,11 @@
 /**
  * FMP response-status handling and pure transforms to domain types.
  *
- * FMP returns 403 for endpoints not on the free plan; the provider degrades
- * gracefully (empty result) rather than throwing, so callers can fall back.
+ * FMP returns 403 for endpoints not on the key's plan. That is surfaced as an
+ * `AUTHENTICATION_FAILED` refusal (never an empty answer), so the core cools
+ * the key down for that data type and falls back to another provider.
  */
 
-import type { Logger } from "../ports/logger.js";
 import { httpStatusError } from "./provider-utils.js";
 import type {
   QuoteData,
@@ -33,26 +33,17 @@ function clean<T extends Record<string, unknown>>(obj: T): T {
 }
 
 /**
- * Inspect an FMP response. Returns `false` when it is OK and `true` for 403 —
- * FMP's answer for an endpoint the plan does not include, which the caller
- * degrades to an empty result. Throws the standard error for any other status.
+ * Throw the standard provider error for any non-OK FMP response: 401/403
+ * (bad key or plan-gated endpoint) become `AUTHENTICATION_FAILED`, 404 becomes
+ * `SYMBOL_NOT_FOUND`, 429 `RATE_LIMIT_EXCEEDED`, anything else `NETWORK_ERROR`.
  */
-export function fmpForbiddenOrThrow(
-  response: Response,
-  label: string,
-  symbol: string,
-  logger: Logger,
-): boolean {
-  if (response.ok) return false;
-
-  if (response.status === 403) {
-    logger.warn(
-      `403 Forbidden for ${label} (paid plan may be required) for ${symbol}`,
-    );
-    return true;
-  }
+export function assertFmpOk(response: Response, symbol?: string): void {
+  if (response.ok) return;
   // The quota is daily: once spent, back off for an hour at a time.
-  throw httpStatusError("FMP", response, { retryAfterSeconds: 3600 });
+  throw httpStatusError("FMP", response, {
+    retryAfterSeconds: 3600,
+    ...(symbol && { symbol }),
+  });
 }
 
 export function mapQuote(quote: FMPQuoteResponse, symbol: string): QuoteData {

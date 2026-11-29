@@ -8,7 +8,8 @@
  *  3. the rate limiter — budget is reserved before the call, so every dispatched
  *     request counts whether it succeeds or not, and concurrent requests cannot
  *     overshoot the quota;
- *  4. the call itself, timed and recorded into the health monitor.
+ *  4. the call itself, timed and recorded into the health monitor (failures
+ *     only when they are provider-scoped — see below).
  *
  * The result is an `ExecutionOutcome`, never a throw: the query engine decides
  * what a failure means for the request as a whole. Failures are classified by
@@ -159,7 +160,11 @@ export class ProviderExecutor {
       return { kind: "ok", value: result, latencyMs: Date.now() - startedAt };
     } catch (error) {
       const reason = errorMessage(error);
-      this.recordHealth(provider.name, startedAt, false, reason);
+      // Only real unavailability counts against the provider's health: a
+      // throttled or refused credential says nothing about the provider.
+      if (classifyProviderFailure(error) === "unavailable") {
+        this.recordHealth(provider.name, startedAt, false, reason);
+      }
 
       this.startCooldown(target, error);
       return { kind: "failed", reason };
