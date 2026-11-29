@@ -1,22 +1,21 @@
 /**
  * Health Module
  *
- * Exports health monitoring functionality.
+ * Live provider health (HealthMonitor), its read model (HealthMetricsQuery),
+ * and the snapshot-to-store flush.
  */
 
 export {
   HealthMonitor,
   type HealthMetrics,
+  type HealthMonitorOptions,
+  type ProviderAvailability,
   type RequestResult,
-} from './health-monitor.js';
+} from "./health-monitor.js";
 export {
-  FailureDetector,
-  DEFAULT_THRESHOLDS,
-  type FailureThresholds,
-} from './failure-detector.js';
-export {
-  RecoveryManager,
-  DEFAULT_RECOVERY_CONFIG,
-  type DisabledProvider,
-  type RecoveryConfig,
-} from './recovery-manager.js';
+  HealthMetricsQuery,
+  type ProviderHealthMetrics,
+  type ProviderRateLimitStatus,
+  type ProviderErrorInfo,
+} from "./health-metrics-query.js";
+export { flushHealthMetrics } from "./flush.js";

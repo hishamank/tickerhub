@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { CoinGeckoProvider } from "../coingecko.js";
+import { CoinGeckoProvider, coingeckoDefinition } from "../coingecko.js";
 
 describe("CoinGeckoProvider", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
-  const provider = () => new CoinGeckoProvider(null, { rateLimitDelayMs: 0 });
+  const provider = () => new CoinGeckoProvider(null);
 
   beforeEach(() => {
     fetchMock = vi.fn();
@@ -17,8 +17,9 @@ describe("CoinGeckoProvider", () => {
   it("exposes correct metadata", () => {
     const p = provider();
     expect(p.name).toBe("coingecko");
-    expect(p.supportedDataTypes).toContain("prices");
-    expect(p.supportedDataTypes).toContain("crypto_markets");
+    // Crypto-only: equity quotes never route to CoinGecko.
+    expect(coingeckoDefinition.capabilities).not.toContain("prices");
+    expect(coingeckoDefinition.capabilities).toContain("crypto_markets");
   });
 
   it("throws SYMBOL_NOT_FOUND for an unsupported symbol without calling fetch", async () => {
@@ -139,10 +140,7 @@ describe("CoinGeckoProvider", () => {
       status: 200,
       json: async () => ({ bitcoin: { usd: 50000, usd_24h_change: 1 } }),
     } as Response);
-    const keyed = new CoinGeckoProvider(
-      { api_key: "demo-123" },
-      { rateLimitDelayMs: 0 },
-    );
+    const keyed = new CoinGeckoProvider({ api_key: "demo-123" });
     await keyed.fetchQuote("BTC");
     const headers = fetchMock.mock.calls[0]?.[1]?.headers as Record<
       string,

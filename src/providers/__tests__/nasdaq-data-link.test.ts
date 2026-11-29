@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-import { NasdaqDataLinkProvider } from "../nasdaq-data-link.js";
+import { NasdaqDataLinkProvider, nasdaqDataLinkDefinition } from "../nasdaq-data-link.js";
 
 describe("NasdaqDataLinkProvider", () => {
   let provider: NasdaqDataLinkProvider;
@@ -54,15 +54,12 @@ describe("NasdaqDataLinkProvider", () => {
     });
 
     it("should only support macro data type", () => {
-      expect(provider.supportedDataTypes).toEqual(["macro"]);
+      expect(nasdaqDataLinkDefinition.capabilities).toEqual(["macro"]);
     });
 
     it("should have correct rate limits", () => {
-      expect(provider.rateLimit).toEqual({
-        requestsPerMinute: 10,
-        requestsPerDay: 50,
-        burstLimit: 3,
-      });
+      // The authenticated free tier: 50k/day (50/day applies only keyless).
+      expect(nasdaqDataLinkDefinition.rateLimits).toEqual({ perDay: 50000 });
     });
   });
 
@@ -129,6 +126,7 @@ describe("NasdaqDataLinkProvider", () => {
 
       expect(fetchMock).toHaveBeenCalledWith(
         expect.stringContaining("/FRED/GDP.json"),
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
     });
 

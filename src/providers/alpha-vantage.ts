@@ -1,26 +1,27 @@
-import { getLogger } from "../logging/index.js";
-import { ConfigurationError } from "../errors/index.js";
 /**
  * Alpha Vantage Provider
  *
  * Implements the MarketDataProvider interface for Alpha Vantage API.
- * Requires API key. Free tier: 5 calls/minute, 500 calls/day.
+ * Requires API key.
  *
- * Note: Dividend data requires premium API access (TIME_SERIES_DAILY_ADJUSTED).
- * For dividends, prefer Yahoo Finance, FMP, or Finnhub providers.
+ * Dividends and corporate events are not implemented: the free tier has no
+ * endpoint for either (dividends need the premium TIME_SERIES_DAILY_ADJUSTED).
  */
 
+import { ConfigurationError } from "../errors/index.js";
 import { BaseProvider } from "./base-provider.js";
+import { httpStatusError } from "./provider-utils.js";
+import type {
+  ProviderContext,
+  ProviderDefinition,
+} from "./provider-definition.js";
+import type { ProviderCredentials } from "../ports/credential-provider.js";
 import type {
   QuoteData,
-  DividendData,
   EarningsData,
-  EventData,
   TechnicalIndicator,
   ForexRate,
   HistoricalPrice,
-  DataType,
-  RateLimitConfig,
 } from "../types/index.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import {
@@ -40,27 +41,59 @@ import {
   type AvGet,
 } from "./alpha-vantage-extra.js";
 
-const logger = getLogger("alpha-vantage", "provider-aggregator/providers");
+
+/** How long to back off: the free tier binds per minute and per day. */
+const MINUTE_BACKOFF_SECONDS = 60;
+const DAILY_BACKOFF_SECONDS = 3600;
+
+/**
+ * Alpha Vantage answers 200 even when it refuses the call, putting the reason
+ * in a `Note` / `Information` / `Error Message` field. Left unchecked, a
+ * throttled call looks like "no data for this symbol".
+ */
+function throwIfRejected(payload: unknown): void {
+  if (payload === null || typeof payload !== "object") return;
+  const { Note, Information, "Error Message": errorMessage } =
+    payload as Record<string, unknown>;
+
+  const notice = [Note, Information].find((v) => typeof v === "string");
+  if (typeof notice === "string") {
+    if (/premium/i.test(notice)) {
+      throw new ProviderError(
+        ProviderErrorCode.AUTHENTICATION_FAILED,
+        "Alpha Vantage: this endpoint requires a premium plan",
+        false,
+      );
+    }
+    throw new ProviderError(
+      ProviderErrorCode.RATE_LIMIT_EXCEEDED,
+      "Alpha Vantage rate limit exceeded",
+      true,
+      /per day|daily/i.test(notice)
+        ? DAILY_BACKOFF_SECONDS
+        : MINUTE_BACKOFF_SECONDS,
+    );
+  }
+  if (typeof errorMessage === "string") {
+    throw new ProviderError(
+      ProviderErrorCode.INVALID_REQUEST,
+      "Alpha Vantage rejected the request as invalid",
+      false,
+    );
+  }
+}
 
 export class AlphaVantageProvider extends BaseProvider {
   readonly name = "alpha-vantage";
-  readonly supportedDataTypes: DataType[] = [
-    "prices",
-    "dividends",
-    "earnings",
-    "technicals",
-    "forex_rate",
-    "forex_historical",
-  ];
-  readonly rateLimit: RateLimitConfig = {
-    requestsPerMinute: 5, // Free tier limit
-    requestsPerDay: 25,
-  };
 
   private apiKey: string;
   private baseUrl = "https://www.alphavantage.co/query";
 
-  /** Bound, generic JSON getter handed to the extended-capability helpers. */
+  /**
+   * The one way this provider calls Alpha Vantage: adds the key, maps HTTP
+   * statuses, and — because Alpha Vantage reports throttling and plan limits
+   * inside a 200 response — inspects the payload before returning it.
+   */
   private readonly getter: AvGet = async <T,>(
     params: Record<string, string>,
   ): Promise<T> => {
@@ -68,27 +101,19 @@ export class AlphaVantageProvider extends BaseProvider {
       ...params,
       apikey: this.apiKey,
     }).toString();
-    const response = await fetch(`${this.baseUrl}?${qs}`);
-    if (!response.ok) {
-      if (response.status === 429) {
-        throw new ProviderError(
-          ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-          "Alpha Vantage rate limit exceeded",
-          true,
-          60,
-        );
-      }
-      throw new ProviderError(
-        ProviderErrorCode.NETWORK_ERROR,
-        `Alpha Vantage API returned ${response.status}`,
-        true,
-      );
-    }
-    return (await response.json()) as T;
+    const response = await this.http.fetch(`${this.baseUrl}?${qs}`);
+    if (!response.ok) throw httpStatusError("Alpha Vantage", response);
+
+    const payload = (await response.json()) as T;
+    throwIfRejected(payload);
+    return payload;
   };
 
-  constructor(credentials: Record<string, string> | null) {
-    super();
+  constructor(
+    credentials: ProviderCredentials | null,
+    context?: Partial<ProviderContext>,
+  ) {
+    super(context);
 
     const apiKey = credentials?.api_key;
     if (!apiKey) {
@@ -106,28 +131,10 @@ export class AlphaVantageProvider extends BaseProvider {
 
     try {
       const normalizedSymbol = symbol.toUpperCase();
-      const url = `${this.baseUrl}?function=GLOBAL_QUOTE&symbol=${normalizedSymbol}&apikey=${this.apiKey}`;
-
-      const response = await fetch(url);
-
-      if (!response.ok) {
-        if (response.status === 429) {
-          throw new ProviderError(
-            ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-            "Alpha Vantage rate limit exceeded",
-            true,
-            60,
-          );
-        }
-
-        throw new ProviderError(
-          ProviderErrorCode.NETWORK_ERROR,
-          `Alpha Vantage API returned ${response.status}`,
-          true,
-        );
-      }
-
-      const data = (await response.json()) as AlphaVantageQuoteResponse;
+      const data = await this.getter<AlphaVantageQuoteResponse>({
+        function: "GLOBAL_QUOTE",
+        symbol: normalizedSymbol,
+      });
 
       const quote = data["Global Quote"];
       if (!quote || Object.keys(quote).length === 0) {
@@ -167,55 +174,6 @@ export class AlphaVantageProvider extends BaseProvider {
   }
 
   /**
-   * Fetch dividend history
-   */
-  async fetchDividends(
-    symbol: string,
-    _startDate?: Date,
-    _endDate?: Date,
-  ): Promise<DividendData[]> {
-    this.validateSymbol(symbol);
-
-    try {
-      const normalizedSymbol = symbol.toUpperCase();
-      // Alpha Vantage uses CASH_FLOW endpoint which includes dividend data
-      const url = `${this.baseUrl}?function=CASH_FLOW&symbol=${normalizedSymbol}&apikey=${this.apiKey}`;
-
-      const response = await fetch(url);
-
-      if (!response.ok) {
-        if (response.status === 429) {
-          throw new ProviderError(
-            ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-            "Alpha Vantage rate limit exceeded",
-            true,
-            60,
-          );
-        }
-        throw new ProviderError(
-          ProviderErrorCode.NETWORK_ERROR,
-          `Alpha Vantage API returned ${response.status}`,
-          true,
-        );
-      }
-
-      // Alpha Vantage doesn't have a direct dividend endpoint in free tier
-      // The CASH_FLOW endpoint doesn't contain individual dividend payments
-      // For production, use TIME_SERIES_DAILY_ADJUSTED which requires premium
-      // For now, return empty array with a warning
-      logger.warn(
-        `[alpha-vantage] Dividend data requires premium API access for ${normalizedSymbol}`,
-      );
-      return [];
-    } catch (error) {
-      if (error instanceof ProviderError) {
-        throw error;
-      }
-      return this.handleHttpError(error, `fetchDividends(${symbol})`);
-    }
-  }
-
-  /**
    * Fetch earnings data
    */
   async fetchEarnings(symbol: string): Promise<EarningsData[]> {
@@ -223,27 +181,10 @@ export class AlphaVantageProvider extends BaseProvider {
 
     try {
       const normalizedSymbol = symbol.toUpperCase();
-      const url = `${this.baseUrl}?function=EARNINGS&symbol=${normalizedSymbol}&apikey=${this.apiKey}`;
-
-      const response = await fetch(url);
-
-      if (!response.ok) {
-        if (response.status === 429) {
-          throw new ProviderError(
-            ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-            "Alpha Vantage rate limit exceeded",
-            true,
-            60,
-          );
-        }
-        throw new ProviderError(
-          ProviderErrorCode.NETWORK_ERROR,
-          `Alpha Vantage API returned ${response.status}`,
-          true,
-        );
-      }
-
-      const data = (await response.json()) as AlphaVantageEarningsResponse;
+      const data = await this.getter<AlphaVantageEarningsResponse>({
+        function: "EARNINGS",
+        symbol: normalizedSymbol,
+      });
 
       if (!data.quarterlyEarnings || !Array.isArray(data.quarterlyEarnings)) {
         return []; // No earnings found
@@ -299,33 +240,6 @@ export class AlphaVantageProvider extends BaseProvider {
     }
   }
 
-  /**
-   * Fetch corporate events
-   *
-   * Note: Alpha Vantage does not provide a corporate events endpoint.
-   * For events data, use Yahoo Finance or FMP providers instead.
-   */
-  async fetchEvents(symbol: string): Promise<EventData[]> {
-    this.validateSymbol(symbol);
-
-    try {
-      const normalizedSymbol = symbol.toUpperCase();
-
-      // Alpha Vantage API limitations:
-      // - No stock splits endpoint
-      // - No corporate events endpoint
-      // - Would need to parse from news or company overview
-      //
-      // Recommendation: Use YahooFinanceProvider for event data
-      logger.debug(
-        `[alpha-vantage] Events not available for ${normalizedSymbol} - use Yahoo Finance provider instead`,
-      );
-      return [];
-    } catch (error) {
-      return this.handleHttpError(error, `fetchEvents(${symbol})`);
-    }
-  }
-
   fetchTechnicalIndicator(
     symbol: string,
     indicator: string,
@@ -354,11 +268,28 @@ export class AlphaVantageProvider extends BaseProvider {
   override async healthCheck(): Promise<boolean> {
     try {
       const url = `${this.baseUrl}?function=GLOBAL_QUOTE&symbol=AAPL&apikey=${this.apiKey}`;
-      const response = await fetch(url);
+      const response = await this.http.fetch(url);
       return response.ok;
     } catch (error) {
-      logger.error("[alpha-vantage] Health check failed:", error);
+      this.logger.error("Health check failed:", error);
       return false;
     }
   }
 }
+
+/** Free tier: 5 requests/minute, 25/day (cut from 500 → 100 → 25 over 2023–24). */
+export const alphaVantageDefinition: ProviderDefinition = {
+  name: "alpha-vantage",
+  requiresKey: true,
+  credentialEnv: { apiKey: "ALPHA_VANTAGE_API_KEY" },
+  rateLimits: { perMinute: 5, perDay: 25 },
+  reliabilityScore: 3.0,
+  capabilities: [
+    "prices",
+    "earnings",
+    "technicals",
+    "forex_rate",
+    "forex_historical",
+  ],
+  create: (credentials, context) => new AlphaVantageProvider(credentials, context),
+};

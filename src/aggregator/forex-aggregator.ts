@@ -6,7 +6,12 @@
  */
 
 import type { ForexRate, HistoricalPrice } from "../types/index.js";
-import type { ProviderQueryEngine } from "./provider-query-engine.js";
+import { SYSTEM_USER } from "../types/provider.js";
+import {
+  capability,
+  type ProviderQueryEngine,
+  type QueryResult,
+} from "./provider-query-engine.js";
 
 export class ForexAggregator {
   constructor(private readonly engine: ProviderQueryEngine) {}
@@ -14,13 +19,12 @@ export class ForexAggregator {
   fetchRate(
     from: string,
     to: string,
-    userId: string = "system",
-  ): Promise<ForexRate | null> {
-    return this.engine.tryProviders<ForexRate | null>(
+    userId: string = SYSTEM_USER,
+  ): Promise<QueryResult<ForexRate | null>> {
+    return this.engine.query(
       "forex_rate",
-      `${from}/${to}`,
       userId,
-      (p) => (p.fetchForexRate ? () => p.fetchForexRate!(from, to) : undefined),
+      capability("fetchForexRate", from, to),
     );
   }
 
@@ -29,16 +33,12 @@ export class ForexAggregator {
     to: string,
     start: Date,
     end: Date,
-    userId: string = "system",
-  ): Promise<HistoricalPrice[]> {
-    return this.engine.tryProvidersList<HistoricalPrice>(
+    userId: string = SYSTEM_USER,
+  ): Promise<QueryResult<HistoricalPrice[]>> {
+    return this.engine.queryList(
       "forex_historical",
-      `${from}/${to}`,
       userId,
-      (p) =>
-        p.fetchForexHistorical
-          ? () => p.fetchForexHistorical!(from, to, start, end)
-          : undefined,
+      capability("fetchForexHistorical", from, to, start, end),
     );
   }
 }

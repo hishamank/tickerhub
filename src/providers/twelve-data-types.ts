@@ -4,13 +4,9 @@
  * Extracted from twelve-data.ts to keep files under the 300-line limit.
  */
 
-import { getLogger } from "../logging/index.js";
+import type { Logger } from "../ports/logger.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 
-const logger = getLogger(
-  "twelve-data",
-  "packages/provider-aggregator/src/providers/twelve-data-types.ts",
-);
 
 /** Twelve Data quote endpoint response shape */
 export interface TwelveDataQuoteResponse {
@@ -60,50 +56,15 @@ export interface TwelveDataTimeSeriesResponse {
 }
 
 /**
- * Handle non-OK HTTP status codes from Twelve Data.
- */
-export function handleHttpStatus(status: number, symbol: string): never {
-  if (status === 429) {
-    throw new ProviderError(
-      ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-      "Twelve Data rate limit exceeded",
-      true,
-      60,
-    );
-  }
-
-  if (status === 401 || status === 403) {
-    throw new ProviderError(
-      ProviderErrorCode.AUTHENTICATION_FAILED,
-      "Twelve Data authentication failed — check API key",
-      false,
-    );
-  }
-
-  if (status === 404) {
-    throw new ProviderError(
-      ProviderErrorCode.SYMBOL_NOT_FOUND,
-      `Symbol ${symbol} not found on Twelve Data`,
-      false,
-    );
-  }
-
-  throw new ProviderError(
-    ProviderErrorCode.NETWORK_ERROR,
-    `Twelve Data API returned ${status}`,
-    true,
-  );
-}
-
-/**
  * Handle Twelve Data error responses that arrive with HTTP 200.
  * Common codes: 400 (bad request), 401 (unauthorized), 429 (rate limit).
  */
 export function handleApiError(
   error: TwelveDataErrorResponse,
   symbol: string,
+  logger: Logger,
 ): never {
-  logger.warn(`[twelve-data] API error for ${symbol}:`, {
+  logger.warn(`API error for ${symbol}:`, {
     code: error.code,
     message: error.message,
   });

@@ -1,13 +1,15 @@
 /**
- * Smart Aggregator — per-data-type wiring over the shared query engine.
+ * Smart Aggregator — the equity routing policy over the shared query engine.
  *
- * Dependencies (registry, credential provider, rate-limit tracker, health
- * monitor, logger) are injected. The generic selection/fallback loop lives in
- * ProviderQueryEngine; the per-call execution concerns (circuit breaker, health
- * recording, rate-limit quotas) live in ProviderExecutor.
+ * Each method names a data type, the provider capability that serves it, and
+ * the equity-specific policy around it (ADR fallback, currency enrichment). The
+ * generic selection/fallback loop lives in ProviderQueryEngine; per-call
+ * resilience (circuit breaker, health, rate limits) lives in ProviderExecutor.
+ *
+ * Methods resolve to a `QueryResult`: the data plus which provider served it
+ * and whether any provider answered. They do not reject on provider failures.
  */
 
-import { getLogger } from "../logging/index.js";
 import type {
   QuoteData,
   DividendData,
@@ -24,36 +26,36 @@ import type {
   TechnicalIndicator,
   MarketMover,
   MacroIndicatorData,
-  MarketDataProvider,
-  DataType,
 } from "../types/index.js";
+import { SYSTEM_USER } from "../types/provider.js";
 import type { Logger } from "../ports/logger.js";
-import type { CredentialProvider } from "../ports/credential-provider.js";
-import { ProviderRegistry } from "../config/provider-registry.js";
-import { HealthMonitor } from "../health/health-monitor.js";
-import { RateLimitTracker } from "../rate-limiting/tracker.js";
-import { ProviderExecutor } from "./provider-executor.js";
-import { ProviderQueryEngine } from "./provider-query-engine.js";
+import { silentLogger } from "../logging/index.js";
+import type { ProviderRegistry } from "../config/provider-registry.js";
+import type {
+  ProviderExecutor,
+  ProviderHealthSummary,
+} from "./provider-executor.js";
+import {
+  capability,
+  type ProviderQueryEngine,
+  type QueryResult,
+} from "./provider-query-engine.js";
 import { CryptoAggregator } from "./crypto-aggregator.js";
 import { ForexAggregator } from "./forex-aggregator.js";
-import {
-  enrichWithCurrencyInfo,
-  executeWithAdrFallback,
-} from "./adr-fallback.js";
+import { enrichWithCurrencyInfo, withAdrFallback } from "./adr-fallback.js";
 
 export interface SmartAggregatorDeps {
+  engine: ProviderQueryEngine;
+  executor: ProviderExecutor;
   registry: ProviderRegistry;
-  credentials: CredentialProvider;
   logger?: Logger;
-  rateLimitTracker?: RateLimitTracker;
-  healthMonitor?: HealthMonitor;
 }
 
 export class SmartAggregator {
+  private readonly engine: ProviderQueryEngine;
+  private readonly executor: ProviderExecutor;
   private readonly registry: ProviderRegistry;
   private readonly logger: Logger;
-  private readonly executor: ProviderExecutor;
-  private readonly engine: ProviderQueryEngine;
 
   /** Crypto asset-class namespace (shares the query engine). */
   readonly crypto: CryptoAggregator;
@@ -61,259 +63,213 @@ export class SmartAggregator {
   readonly forex: ForexAggregator;
 
   constructor(deps: SmartAggregatorDeps) {
+    this.engine = deps.engine;
+    this.executor = deps.executor;
     this.registry = deps.registry;
-    this.logger = deps.logger ?? getLogger("smart-aggregator");
-    this.executor = new ProviderExecutor(
-      deps.healthMonitor ?? new HealthMonitor(),
-      deps.rateLimitTracker ?? new RateLimitTracker(),
-      this.logger,
-    );
-    this.engine = new ProviderQueryEngine(
-      this.registry,
-      deps.credentials,
-      this.executor,
-      this.logger,
-    );
+    this.logger = deps.logger ?? silentLogger;
     this.crypto = new CryptoAggregator(this.engine);
     this.forex = new ForexAggregator(this.engine);
   }
 
-  /**
-   * Shared path for list-returning data types: try providers in priority order
-   * with ADR fallback, treating an empty list as "no data".
-   */
-  private fetchList<T>(
-    dataType: DataType,
-    symbol: string,
-    userId: string,
-    pick: (
-      provider: MarketDataProvider,
-    ) => ((s: string) => Promise<T[]>) | undefined,
-  ): Promise<T[]> {
-    return executeWithAdrFallback<T[]>(
-      symbol,
-      userId,
-      async (sym, uid) => (await this.engine.tryProviders(dataType, sym, uid, pick)) ?? [],
-      (result) => result.length === 0,
-      [],
-    );
-  }
-
+  /** Equity quote. Crypto routes through `crypto.fetchQuote`. */
   async fetchQuote(
     symbol: string,
-    userId: string = "system",
-  ): Promise<QuoteData | null> {
-    const quote = await executeWithAdrFallback<QuoteData | null>(
+    userId: string = SYSTEM_USER,
+  ): Promise<QueryResult<QuoteData | null>> {
+    const result = await withAdrFallback(
       symbol,
-      userId,
-      (sym, uid) => this.tryProvidersForQuote(sym, uid),
-      (result) => result === null,
-      null,
+      (s) => this.engine.query("prices", userId, capability("fetchQuote", s)),
+      this.logger,
     );
-    if (!quote) return null;
-    return enrichWithCurrencyInfo(quote, symbol);
+    return result.data
+      ? { ...result, data: enrichWithCurrencyInfo(result.data, symbol) }
+      : result;
   }
 
   async fetchDividends(
     symbol: string,
-    userId: string = "system",
+    userId: string = SYSTEM_USER,
     limit?: number,
-  ): Promise<DividendData[]> {
-    const dividends = await this.fetchList<DividendData>(
-      "dividends",
+  ): Promise<QueryResult<DividendData[]>> {
+    const result = await withAdrFallback(
       symbol,
-      userId,
-      (p) => (p.fetchDividends ? (s) => p.fetchDividends!(s) : undefined),
-    );
-    return limit ? dividends.slice(0, limit) : dividends;
-  }
-
-  async fetchEarnings(
-    symbol: string,
-    userId: string = "system",
-  ): Promise<EarningsData[]> {
-    return this.fetchList<EarningsData>("earnings", symbol, userId, (p) =>
-      p.fetchEarnings ? (s) => p.fetchEarnings!(s) : undefined,
-    );
-  }
-
-  async fetchRatings(
-    symbol: string,
-    userId: string = "system",
-  ): Promise<RatingData | null> {
-    return executeWithAdrFallback<RatingData | null>(
-      symbol,
-      userId,
-      (sym, uid) =>
-        this.engine.tryProviders("ratings", sym, uid, (provider) =>
-          provider.fetchRatings
-            ? (requestedSymbol: string) => provider.fetchRatings!(requestedSymbol)
-            : undefined,
+      (s) =>
+        this.engine.queryList(
+          "dividends",
+          userId,
+          capability("fetchDividends", s),
         ),
-      (result) => result === null,
-      null,
+      this.logger,
+    );
+    return limit ? { ...result, data: result.data.slice(0, limit) } : result;
+  }
+
+  fetchEarnings(
+    symbol: string,
+    userId: string = SYSTEM_USER,
+  ): Promise<QueryResult<EarningsData[]>> {
+    return withAdrFallback(
+      symbol,
+      (s) =>
+        this.engine.queryList(
+          "earnings",
+          userId,
+          capability("fetchEarnings", s),
+        ),
+      this.logger,
     );
   }
 
-  async fetchEvents(
+  fetchRatings(
     symbol: string,
-    userId: string = "system",
-  ): Promise<EventData[]> {
-    return this.fetchList<EventData>("events", symbol, userId, (p) =>
-      p.fetchEvents ? (s) => p.fetchEvents!(s) : undefined,
+    userId: string = SYSTEM_USER,
+  ): Promise<QueryResult<RatingData | null>> {
+    return withAdrFallback(
+      symbol,
+      (s) =>
+        this.engine.query("ratings", userId, capability("fetchRatings", s)),
+      this.logger,
     );
   }
 
-  async fetchHistoricalPrices(
+  fetchEvents(
     symbol: string,
-    userId: string = "system",
+    userId: string = SYSTEM_USER,
+  ): Promise<QueryResult<EventData[]>> {
+    return withAdrFallback(
+      symbol,
+      (s) =>
+        this.engine.queryList("events", userId, capability("fetchEvents", s)),
+      this.logger,
+    );
+  }
+
+  fetchHistoricalPrices(
+    symbol: string,
+    userId: string = SYSTEM_USER,
     from: Date,
     to: Date,
-  ): Promise<HistoricalPrice[]> {
-    return this.fetchList<HistoricalPrice>("prices", symbol, userId, (p) =>
-      p.fetchHistoricalPrices
-        ? (s) => p.fetchHistoricalPrices!(s, from, to)
-        : undefined,
-    );
-  }
-
-  async fetchOptionChain(
-    symbol: string,
-    userId: string = "system",
-    expirationDate: Date,
-  ): Promise<OptionChain | null> {
-    return this.engine.tryProviders("options", symbol, userId, (provider) =>
-      provider.fetchOptionChain
-        ? (requestedSymbol: string) =>
-            provider.fetchOptionChain!(requestedSymbol, expirationDate)
-        : undefined,
-    );
-  }
-
-  async fetchProfile(
-    symbol: string,
-    userId: string = "system",
-  ): Promise<CompanyProfile | null> {
-    return executeWithAdrFallback<CompanyProfile | null>(
+  ): Promise<QueryResult<HistoricalPrice[]>> {
+    return withAdrFallback(
       symbol,
-      userId,
-      (sym, uid) =>
-        this.engine.tryProviders("profile", sym, uid, (provider) =>
-          provider.fetchProfile
-            ? (requestedSymbol: string) => provider.fetchProfile!(requestedSymbol)
-            : undefined,
+      (s) =>
+        this.engine.queryList(
+          "prices",
+          userId,
+          capability("fetchHistoricalPrices", s, from, to),
         ),
-      (result) => result === null,
-      null,
+      this.logger,
     );
   }
 
-  fetchNews(symbol: string, userId: string = "system"): Promise<NewsArticle[]> {
-    return this.engine.tryProvidersList<NewsArticle>("news", symbol, userId, (p) =>
-      p.fetchNews ? (s) => p.fetchNews!(s) : undefined,
+  fetchOptionChain(
+    symbol: string,
+    userId: string = SYSTEM_USER,
+    expirationDate: Date,
+  ): Promise<QueryResult<OptionChain | null>> {
+    return this.engine.query(
+      "options",
+      userId,
+      capability("fetchOptionChain", symbol, expirationDate),
     );
   }
 
-  fetchIpoCalendar(userId: string = "system"): Promise<IpoEvent[]> {
-    return this.engine.tryProvidersList<IpoEvent>("ipo", "", userId, (p) =>
-      p.fetchIpoCalendar ? () => p.fetchIpoCalendar!() : undefined,
+  fetchProfile(
+    symbol: string,
+    userId: string = SYSTEM_USER,
+  ): Promise<QueryResult<CompanyProfile | null>> {
+    return withAdrFallback(
+      symbol,
+      (s) =>
+        this.engine.query("profile", userId, capability("fetchProfile", s)),
+      this.logger,
     );
+  }
+
+  fetchNews(
+    symbol: string,
+    userId: string = SYSTEM_USER,
+  ): Promise<QueryResult<NewsArticle[]>> {
+    return this.engine.queryList(
+      "news",
+      userId,
+      capability("fetchNews", symbol),
+    );
+  }
+
+  fetchIpoCalendar(
+    userId: string = SYSTEM_USER,
+  ): Promise<QueryResult<IpoEvent[]>> {
+    return this.engine.queryList("ipo", userId, capability("fetchIpoCalendar"));
   }
 
   searchSymbols(
     query: string,
-    userId: string = "system",
-  ): Promise<SymbolSearchResult[]> {
-    return this.engine.tryProvidersList<SymbolSearchResult>(
+    userId: string = SYSTEM_USER,
+  ): Promise<QueryResult<SymbolSearchResult[]>> {
+    return this.engine.queryList(
       "search",
-      query,
       userId,
-      (p) => (p.searchSymbols ? (q) => p.searchSymbols!(q) : undefined),
+      capability("searchSymbols", query),
     );
   }
 
   fetchInsiderTransactions(
     symbol: string,
-    userId: string = "system",
-  ): Promise<InsiderTransaction[]> {
-    return this.engine.tryProvidersList<InsiderTransaction>(
+    userId: string = SYSTEM_USER,
+  ): Promise<QueryResult<InsiderTransaction[]>> {
+    return this.engine.queryList(
       "insider",
-      symbol,
       userId,
-      (p) =>
-        p.fetchInsiderTransactions
-          ? (s) => p.fetchInsiderTransactions!(s)
-          : undefined,
+      capability("fetchInsiderTransactions", symbol),
     );
   }
 
   fetchTechnicalIndicator(
     symbol: string,
     indicator: string,
-    userId: string = "system",
+    userId: string = SYSTEM_USER,
     interval?: string,
-  ): Promise<TechnicalIndicator | null> {
-    return this.engine.tryProviders<TechnicalIndicator | null>(
+  ): Promise<QueryResult<TechnicalIndicator | null>> {
+    return this.engine.query(
       "technicals",
-      symbol,
       userId,
-      (p) =>
-        p.fetchTechnicalIndicator
-          ? (s) => p.fetchTechnicalIndicator!(s, indicator, interval)
-          : undefined,
+      capability("fetchTechnicalIndicator", symbol, indicator, interval),
     );
   }
 
   fetchMarketMovers(
     direction: "gainers" | "losers" | "actives",
-    userId: string = "system",
-  ): Promise<MarketMover[]> {
-    return this.engine.tryProvidersList<MarketMover>(
+    userId: string = SYSTEM_USER,
+  ): Promise<QueryResult<MarketMover[]>> {
+    return this.engine.queryList(
       "movers",
-      direction,
       userId,
-      (p) => (p.fetchMarketMovers ? () => p.fetchMarketMovers!(direction) : undefined),
+      capability("fetchMarketMovers", direction),
     );
   }
 
-  getProviderHealth(providerId: string) {
-    return this.executor.getProviderHealth(providerId);
-  }
-
-  async getRegisteredProviders(): Promise<string[]> {
-    return this.registry.getEnabledProviders();
-  }
-
-  /**
-   * Fetch macroeconomic indicator data from providers supporting the macro
-   * data type, in priority order. The indicator code is passed through the
-   * generic engine in place of a symbol.
-   */
-  async fetchMacroIndicator(
+  /** Macroeconomic indicator series, by indicator code. */
+  fetchMacroIndicator(
     indicator: string,
-    userId: string = "system",
-  ): Promise<MacroIndicatorData | null> {
-    return this.engine.tryProviders("macro", indicator, userId, (provider) =>
-      provider.fetchMacroIndicator
-        ? (code: string) => provider.fetchMacroIndicator!(code)
-        : undefined,
+    userId: string = SYSTEM_USER,
+  ): Promise<QueryResult<MacroIndicatorData | null>> {
+    return this.engine.query(
+      "macro",
+      userId,
+      capability("fetchMacroIndicator", indicator),
     );
+  }
+
+  getProviderHealth(providerName: string): ProviderHealthSummary {
+    return this.executor.getProviderHealth(providerName);
+  }
+
+  getRegisteredProviders(): Promise<string[]> {
+    return this.registry.getEnabledProviders();
   }
 
   resetRateLimits(): void {
     this.executor.resetRateLimits();
-  }
-
-  private tryProvidersForQuote(
-    symbol: string,
-    userId: string,
-  ): Promise<QuoteData | null> {
-    // Equity quotes only — crypto routes through `service.crypto.getQuote`.
-    return this.engine.tryProviders(
-      "prices",
-      symbol,
-      userId,
-      (p) => (s: string) => p.fetchQuote(s),
-    );
   }
 }

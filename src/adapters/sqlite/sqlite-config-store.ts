@@ -6,7 +6,7 @@
  * so the core package never imports it directly.
  */
 
-import type { Database } from "better-sqlite3";
+import type { Database, Statement } from "better-sqlite3";
 import type {
   ConfigStore,
   ProviderConfigRecord,
@@ -29,16 +29,23 @@ interface ConfigRow {
 }
 
 export class SqliteConfigStore implements ConfigStore {
-  constructor(private readonly db: Database) {
-    ensureSchema(this.db);
+  private readonly selectAllStmt: Statement<[], ConfigRow>;
+  private readonly upsertStmt: Statement<unknown[]>;
+
+  constructor(db: Database) {
+    ensureSchema(db);
+    this.selectAllStmt = db.prepare("SELECT * FROM provider_configs");
+    this.upsertStmt = db.prepare(
+      `INSERT OR REPLACE INTO provider_configs
+       (name, provider_type, requires_key, rate_limit_per_minute,
+        rate_limit_per_hour, rate_limit_per_day, rate_limit_per_month,
+        reliability_score, enabled, paid_tier, supported_data_types, priority)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
   }
 
   async getAllConfigs(): Promise<ProviderConfigRecord[]> {
-    const rows = this.db
-      .prepare("SELECT * FROM provider_configs")
-      .all() as ConfigRow[];
-
-    return rows.map((row) => ({
+    return this.selectAllStmt.all().map((row) => ({
       name: row.name,
       providerType: row.provider_type,
       requiresKey: row.requires_key === 1,
@@ -56,27 +63,19 @@ export class SqliteConfigStore implements ConfigStore {
 
   /** Insert or replace a provider configuration row (admin helper). */
   upsertConfig(config: ProviderConfigRecord): void {
-    this.db
-      .prepare(
-        `INSERT OR REPLACE INTO provider_configs
-         (name, provider_type, requires_key, rate_limit_per_minute,
-          rate_limit_per_hour, rate_limit_per_day, rate_limit_per_month,
-          reliability_score, enabled, paid_tier, supported_data_types, priority)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        config.name,
-        config.providerType,
-        config.requiresKey ? 1 : 0,
-        config.rateLimitPerMinute,
-        config.rateLimitPerHour,
-        config.rateLimitPerDay,
-        config.rateLimitPerMonth,
-        config.reliabilityScore,
-        config.enabled ? 1 : 0,
-        config.paidTier ? 1 : 0,
-        JSON.stringify(config.supportedDataTypes),
-        config.priority,
-      );
+    this.upsertStmt.run(
+      config.name,
+      config.providerType,
+      config.requiresKey ? 1 : 0,
+      config.rateLimitPerMinute,
+      config.rateLimitPerHour,
+      config.rateLimitPerDay,
+      config.rateLimitPerMonth,
+      config.reliabilityScore,
+      config.enabled ? 1 : 0,
+      config.paidTier ? 1 : 0,
+      JSON.stringify(config.supportedDataTypes),
+      config.priority,
+    );
   }
 }

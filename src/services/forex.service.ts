@@ -3,6 +3,12 @@
  */
 
 import type { SwrCache } from "../cache/swr-cache.js";
+import { SYSTEM_USER } from "../types/provider.js";
+import {
+  cachedQuery,
+  isoDay,
+  type CachedQueryOptions,
+} from "./cached-query.js";
 import type { ForexAggregator } from "../aggregator/forex-aggregator.js";
 import type {
   ForexRate,
@@ -20,10 +26,11 @@ export class ForexService {
   async getRate(
     from: string,
     to: string,
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<ForexRate | null>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getForexRate",
       [from.toUpperCase(), to.toUpperCase()],
       () => this.forex.fetchRate(from, to, userId),
@@ -37,15 +44,16 @@ export class ForexService {
     to: string,
     start: Date,
     end: Date,
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<HistoricalPrice[]>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getForexHistorical",
       [
         `${from.toUpperCase()}/${to.toUpperCase()}`,
-        start.toISOString().split("T")[0]!,
-        end.toISOString().split("T")[0]!,
+        isoDay(start),
+        isoDay(end),
       ],
       () => this.forex.fetchHistorical(from, to, start, end, userId),
       options,

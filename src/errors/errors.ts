@@ -1,12 +1,13 @@
 /**
  * Concrete error classes for the aggregator.
  *
- * `ValidationError` and `ConfigurationError` are vendored (behavior-preserving)
- * from the source monorepo's `@repo/errors`. `AggregatorError` is a generic
- * operational error for failures that don't fit a more specific class.
+ * `ValidationError` — input or provider data failed its schema;
+ * `ConfigurationError` — the system is misconfigured (e.g. a missing API key);
+ * `AggregatorError` — a generic operational error for failures that don't fit
+ * a more specific class.
  *
- * Note: `ProviderError` (with its `ProviderErrorCode` enum) lives in
- * `types/provider.ts` alongside the provider contract it belongs to.
+ * `ProviderError` (with its `ProviderErrorCode` enum) lives next door in
+ * `provider-error.ts`.
  */
 
 import { BaseError } from "./base-error.js";

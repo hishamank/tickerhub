@@ -9,17 +9,20 @@
  * API: https://www.coingecko.com/en/api/documentation
  */
 
-import { getLogger } from "../logging/index.js";
 import { Decimal } from "decimal.js";
 import type {
-  RateLimitConfig,
-  DataType,
   QuoteData,
   HistoricalPrice,
   CryptoMarket,
 } from "../types/index.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import { BaseProvider } from "./base-provider.js";
+import { httpStatusError } from "./provider-utils.js";
+import type {
+  ProviderContext,
+  ProviderDefinition,
+} from "./provider-definition.js";
+import type { ProviderCredentials } from "../ports/credential-provider.js";
 import { getCoinGeckoId } from "../symbols/index.js";
 import {
   coingeckoHistorical,
@@ -27,10 +30,8 @@ import {
   type CgGet,
 } from "./coingecko-extra.js";
 
-const logger = getLogger("coingecko-provider", "packages/provider-aggregator");
 
 const COINGECKO_BASE_URL = "https://api.coingecko.com/api/v3";
-const RATE_LIMIT_DELAY_MS = 2000; // 2 seconds between calls to stay under 30/min
 
 interface CoinGeckoPriceResponse {
   [coinId: string]: {
@@ -39,43 +40,18 @@ interface CoinGeckoPriceResponse {
   };
 }
 
-export interface CoinGeckoProviderConfig {
-  maxRetries?: number;
-  retryBackoffMs?: number;
-  rateLimitDelayMs?: number;
-}
-
 export class CoinGeckoProvider extends BaseProvider {
   readonly name = "coingecko";
-  readonly supportedDataTypes: DataType[] = [
-    "prices",
-    "crypto_quote",
-    "crypto_historical",
-    "crypto_markets",
-  ];
-  readonly rateLimit: RateLimitConfig = {
-    requestsPerMinute: 30,
-    requestsPerHour: null,
-    requestsPerDay: null,
-    burstLimit: null,
-    monthlyLimit: null,
-  };
 
-  private readonly config: Required<CoinGeckoProviderConfig>;
-  private apiKey: string | null = null;
-  private lastCallTime = 0;
+  private readonly apiKey: string | null;
 
+  /** The Demo key is optional: CoinGecko works keyless, throttled harder. */
   constructor(
-    credentials: Record<string, string> | null = null,
-    config: CoinGeckoProviderConfig = {},
+    credentials: ProviderCredentials | null = null,
+    context?: Partial<ProviderContext>,
   ) {
-    super();
+    super(context);
     this.apiKey = credentials?.api_key ?? null;
-    this.config = {
-      maxRetries: config.maxRetries ?? 3,
-      retryBackoffMs: config.retryBackoffMs ?? 1000,
-      rateLimitDelayMs: config.rateLimitDelayMs ?? RATE_LIMIT_DELAY_MS,
-    };
   }
 
   /**
@@ -89,21 +65,6 @@ export class CoinGeckoProvider extends BaseProvider {
       headers["x-cg-demo-api-key"] = this.apiKey;
     }
     return headers;
-  }
-
-  /**
-   * Apply rate limit delay before making API call
-   */
-  private async applyRateLimit(): Promise<void> {
-    const now = Date.now();
-    const timeSinceLastCall = now - this.lastCallTime;
-
-    if (timeSinceLastCall < this.config.rateLimitDelayMs) {
-      const delay = this.config.rateLimitDelayMs - timeSinceLastCall;
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
-
-    this.lastCallTime = Date.now();
   }
 
   /**
@@ -124,37 +85,20 @@ export class CoinGeckoProvider extends BaseProvider {
     }
 
     try {
-      await this.applyRateLimit();
-
       const url = `${COINGECKO_BASE_URL}/simple/price?ids=${coingeckoId}&vs_currencies=usd&include_24hr_change=true`;
 
-      const response = await fetch(url, {
+      const response = await this.http.fetch(url, {
         method: "GET",
         headers: this.buildHeaders(),
       });
 
-      if (!response.ok) {
-        if (response.status === 429) {
-          throw new ProviderError(
-            ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-            "CoinGecko rate limit exceeded",
-            true,
-            60,
-          );
-        }
-
-        throw new ProviderError(
-          ProviderErrorCode.PROVIDER_ERROR,
-          `CoinGecko API error: ${response.status} ${response.statusText}`,
-          true,
-        );
-      }
+      if (!response.ok) throw httpStatusError("CoinGecko", response);
 
       const data = (await response.json()) as CoinGeckoPriceResponse;
       const priceData = data[coingeckoId];
 
       if (!priceData) {
-        logger.warn(`[coingecko] No price data for ${coingeckoId}`);
+        this.logger.warn(`No price data for ${coingeckoId}`);
         throw new ProviderError(
           ProviderErrorCode.PROVIDER_ERROR,
           `No price data available for ${coingeckoId}`,
@@ -188,8 +132,8 @@ export class CoinGeckoProvider extends BaseProvider {
         timestamp: new Date(),
       };
 
-      logger.debug(
-        `[coingecko] Fetched price for ${symbol}: $${price.toFixed(2)}`,
+      this.logger.debug(
+        `Fetched price for ${symbol}: $${price.toFixed(2)}`,
       );
       return quote;
     } catch (error) {
@@ -197,7 +141,7 @@ export class CoinGeckoProvider extends BaseProvider {
         throw error;
       }
 
-      logger.error(`[coingecko] Failed to fetch price for ${symbol}:`, error);
+      this.logger.error(`Failed to fetch price for ${symbol}:`, error);
       throw new ProviderError(
         ProviderErrorCode.NETWORK_ERROR,
         `Network error: ${error instanceof Error ? error.message : String(error)}`,
@@ -226,23 +170,15 @@ export class CoinGeckoProvider extends BaseProvider {
     }
 
     try {
-      await this.applyRateLimit();
-
       const ids = coingeckoIds.map((item) => item.id).join(",");
       const url = `${COINGECKO_BASE_URL}/simple/price?ids=${ids}&vs_currencies=usd&include_24hr_change=true`;
 
-      const response = await fetch(url, {
+      const response = await this.http.fetch(url, {
         method: "GET",
         headers: this.buildHeaders(),
       });
 
-      if (!response.ok) {
-        throw new ProviderError(
-          ProviderErrorCode.PROVIDER_ERROR,
-          `CoinGecko API error: ${response.status} ${response.statusText}`,
-          true,
-        );
-      }
+      if (!response.ok) throw httpStatusError("CoinGecko", response);
 
       const data = (await response.json()) as CoinGeckoPriceResponse;
       const results = new Map<string, QuoteData>();
@@ -276,12 +212,12 @@ export class CoinGeckoProvider extends BaseProvider {
         });
       }
 
-      logger.debug(
-        `[coingecko] Fetched batch prices for ${results.size} symbols`,
+      this.logger.debug(
+        `Fetched batch prices for ${results.size} symbols`,
       );
       return results;
     } catch (error) {
-      logger.error("[coingecko] Batch quote fetch failed:", error);
+      this.logger.error("Batch quote fetch failed:", error);
       throw new ProviderError(
         ProviderErrorCode.NETWORK_ERROR,
         `Network error: ${error instanceof Error ? error.message : String(error)}`,
@@ -290,25 +226,10 @@ export class CoinGeckoProvider extends BaseProvider {
     }
   }
 
-  /** GET JSON from CoinGecko with rate-limit pacing and error mapping. */
+  /** GET JSON from CoinGecko, mapping non-2xx statuses to ProviderErrors. */
   private async getJson<T>(url: string): Promise<T> {
-    await this.applyRateLimit();
-    const response = await fetch(url, { headers: this.buildHeaders() });
-    if (!response.ok) {
-      if (response.status === 429) {
-        throw new ProviderError(
-          ProviderErrorCode.RATE_LIMIT_EXCEEDED,
-          "CoinGecko rate limit exceeded",
-          true,
-          60,
-        );
-      }
-      throw new ProviderError(
-        ProviderErrorCode.PROVIDER_ERROR,
-        `CoinGecko API error: ${response.status} ${response.statusText}`,
-        true,
-      );
-    }
+    const response = await this.http.fetch(url, { headers: this.buildHeaders() });
+    if (!response.ok) throw httpStatusError("CoinGecko", response);
     return (await response.json()) as T;
   }
 
@@ -340,7 +261,7 @@ export class CoinGeckoProvider extends BaseProvider {
    */
   override async healthCheck(): Promise<boolean> {
     try {
-      const response = await fetch(`${COINGECKO_BASE_URL}/ping`, {
+      const response = await this.http.fetch(`${COINGECKO_BASE_URL}/ping`, {
         method: "GET",
         headers: this.buildHeaders(),
       });
@@ -351,4 +272,17 @@ export class CoinGeckoProvider extends BaseProvider {
   }
 }
 
-export const coingeckoProvider = new CoinGeckoProvider();
+/** Works keyless; the optional Demo key gives ~30 requests/minute, 10k/month. */
+export const coingeckoDefinition: ProviderDefinition = {
+  name: "coingecko",
+  requiresKey: false,
+  credentialEnv: { apiKey: "COINGECKO_API_KEY" },
+  rateLimits: { perMinute: 30, perMonth: 10000 },
+  reliabilityScore: 4.0,
+  capabilities: [
+    "crypto_quote",
+    "crypto_historical",
+    "crypto_markets",
+  ],
+  create: (credentials, context) => new CoinGeckoProvider(credentials, context),
+};

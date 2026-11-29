@@ -33,6 +33,7 @@ describe("TwelveDataProvider — fetchQuote", () => {
       expect(quote?.symbol).toBe(symbol);
       expect(fetchSpy).toHaveBeenCalledWith(
         expect.stringContaining(`symbol=${encodeURIComponent(symbol)}&`),
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
     },
   );
@@ -271,6 +272,7 @@ describe("TwelveDataProvider — fetchQuote", () => {
 
     expect(fetchSpy).toHaveBeenCalledWith(
       expect.stringContaining("symbol=EUR%2FUSD"),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
   });
 });

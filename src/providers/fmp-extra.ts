@@ -22,10 +22,15 @@ import {
   ForexRateSchema,
   validateData,
 } from "../types/validation.js";
+import type { Logger } from "../ports/logger.js";
 import { fmpForbiddenOrThrow } from "./fmp-mappers.js";
 
 /** Bound FMP fetcher: takes an `/api/vN/...` path, returns the raw Response. */
-export type FmpGet = (apiPath: string) => Promise<Response>;
+export interface FmpApi {
+  /** GET an FMP path (the provider appends the API key). */
+  get(apiPath: string): Promise<Response>;
+  logger: Logger;
+}
 
 interface FmpNewsItem {
   title: string;
@@ -75,12 +80,12 @@ interface FmpFxQuote {
 }
 
 export async function fmpNews(
-  get: FmpGet,
+  { get, logger }: FmpApi,
   symbol: string,
 ): Promise<NewsArticle[]> {
   const sym = symbol.toUpperCase();
   const res = await get(`/api/v3/stock_news?tickers=${sym}&limit=50`);
-  if (fmpForbiddenOrThrow(res, "news", symbol)) return [];
+  if (fmpForbiddenOrThrow(res, "news", symbol, logger)) return [];
   const data = (await res.json()) as FmpNewsItem[];
   if (!Array.isArray(data)) return [];
   return data.map((n) =>
@@ -100,9 +105,9 @@ export async function fmpNews(
   );
 }
 
-export async function fmpIpoCalendar(get: FmpGet): Promise<IpoEvent[]> {
+export async function fmpIpoCalendar({ get, logger }: FmpApi): Promise<IpoEvent[]> {
   const res = await get(`/api/v3/ipo_calendar`);
-  if (fmpForbiddenOrThrow(res, "ipo calendar", "")) return [];
+  if (fmpForbiddenOrThrow(res, "ipo calendar", "", logger)) return [];
   const data = (await res.json()) as FmpIpoItem[];
   if (!Array.isArray(data)) return [];
   return data.map((i) =>
@@ -122,11 +127,11 @@ export async function fmpIpoCalendar(get: FmpGet): Promise<IpoEvent[]> {
 }
 
 export async function fmpSearch(
-  get: FmpGet,
+  { get, logger }: FmpApi,
   query: string,
 ): Promise<SymbolSearchResult[]> {
   const res = await get(`/api/v3/search?query=${encodeURIComponent(query)}&limit=25`);
-  if (fmpForbiddenOrThrow(res, "search", query)) return [];
+  if (fmpForbiddenOrThrow(res, "search", query, logger)) return [];
   const data = (await res.json()) as FmpSearchItem[];
   if (!Array.isArray(data)) return [];
   return data.map((r) =>
@@ -144,12 +149,12 @@ export async function fmpSearch(
 }
 
 export async function fmpInsider(
-  get: FmpGet,
+  { get, logger }: FmpApi,
   symbol: string,
 ): Promise<InsiderTransaction[]> {
   const sym = symbol.toUpperCase();
   const res = await get(`/api/v4/insider-trading?symbol=${sym}&page=0`);
-  if (fmpForbiddenOrThrow(res, "insider trading", symbol)) return [];
+  if (fmpForbiddenOrThrow(res, "insider trading", symbol, logger)) return [];
   const data = (await res.json()) as FmpInsiderItem[];
   if (!Array.isArray(data)) return [];
   return data.map((t) =>
@@ -169,11 +174,11 @@ export async function fmpInsider(
 }
 
 export async function fmpMovers(
-  get: FmpGet,
+  { get, logger }: FmpApi,
   direction: "gainers" | "losers" | "actives",
 ): Promise<MarketMover[]> {
   const res = await get(`/api/v3/stock_market/${direction}`);
-  if (fmpForbiddenOrThrow(res, "movers", direction)) return [];
+  if (fmpForbiddenOrThrow(res, "movers", direction, logger)) return [];
   const data = (await res.json()) as FmpMoverItem[];
   if (!Array.isArray(data)) return [];
   return data.map((m) =>
@@ -192,13 +197,13 @@ export async function fmpMovers(
 }
 
 export async function fmpForexRate(
-  get: FmpGet,
+  { get, logger }: FmpApi,
   from: string,
   to: string,
 ): Promise<ForexRate | null> {
   const pair = `${from.toUpperCase()}${to.toUpperCase()}`;
   const res = await get(`/api/v3/quote/${pair}`);
-  if (fmpForbiddenOrThrow(res, "forex rate", pair)) return null;
+  if (fmpForbiddenOrThrow(res, "forex rate", pair, logger)) return null;
   const data = (await res.json()) as FmpFxQuote[];
   const quote = Array.isArray(data) ? data[0] : undefined;
   if (!quote || quote.price == null) return null;

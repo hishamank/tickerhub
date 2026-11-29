@@ -3,6 +3,12 @@
  */
 
 import type { SwrCache } from "../cache/swr-cache.js";
+import { SYSTEM_USER } from "../types/provider.js";
+import {
+  cachedQuery,
+  isoDay,
+  type CachedQueryOptions,
+} from "./cached-query.js";
 import type { CryptoAggregator } from "../aggregator/crypto-aggregator.js";
 import type {
   QuoteData,
@@ -20,10 +26,11 @@ export class CryptoService {
   /** Get a crypto quote (SWR-cached). */
   async getQuote(
     symbol: string,
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<QuoteData | null>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getCryptoQuote",
       [symbol.toUpperCase()],
       () => this.crypto.fetchQuote(symbol, userId),
@@ -36,15 +43,16 @@ export class CryptoService {
     symbol: string,
     from: Date,
     to: Date,
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<HistoricalPrice[]>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getCryptoHistorical",
       [
         symbol.toUpperCase(),
-        from.toISOString().split("T")[0]!,
-        to.toISOString().split("T")[0]!,
+        isoDay(from),
+        isoDay(to),
       ],
       () => this.crypto.fetchHistorical(symbol, from, to, userId),
       options,
@@ -54,10 +62,11 @@ export class CryptoService {
   /** Get ranked crypto markets (SWR-cached). */
   async getMarkets(
     limit: number = 50,
-    userId: string = "system",
-    options?: { forceRefresh?: boolean },
+    userId: string = SYSTEM_USER,
+    options?: CachedQueryOptions,
   ): Promise<MarketDataResponse<CryptoMarket[]>> {
-    return this.cache.get(
+    return cachedQuery(
+      this.cache,
       "getCryptoMarkets",
       [String(limit)],
       () => this.crypto.fetchMarkets(limit, userId),

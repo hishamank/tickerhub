@@ -1,9 +1,17 @@
 // Logging
-export { ConsoleLogger, createConsoleLogger } from "./logging/console-logger.js";
+export {
+  ConsoleLogger,
+  createConsoleLogger,
+  type ConsoleLoggerOptions,
+  type LogLevel,
+} from "./logging/console-logger.js";
 export { NoopLogger, noopLogger } from "./logging/noop-logger.js";
 
 // Cache
-export { InMemoryCache } from "./cache/in-memory-cache.js";
+export {
+  InMemoryCache,
+  type InMemoryCacheOptions,
+} from "./cache/in-memory-cache.js";
 
 // Credentials
 export { EnvCredentialProvider, type EnvRecord } from "./credentials/env-credential-provider.js";

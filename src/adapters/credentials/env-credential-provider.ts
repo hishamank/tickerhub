@@ -2,7 +2,8 @@
  * EnvCredentialProvider — default CredentialProvider adapter.
  *
  * Resolves a single shared key set from an environment record (defaults to
- * `process.env`). The `userId` argument is accepted but ignored — implement a
+ * `process.env`), using a provider → env-var mapping (defaults to the built-in
+ * providers'). The `userId` argument is accepted but ignored — implement a
  * custom CredentialProvider for per-user resolution.
  */
 
@@ -13,19 +14,21 @@ import type {
 import {
   PROVIDER_ENV_MAPPING,
   normalizeProviderName,
+  type ProviderEnvMapping,
 } from "./provider-key-mapping.js";
 
 export type EnvRecord = Record<string, string | undefined>;
 
 export class EnvCredentialProvider implements CredentialProvider {
-  private readonly env: EnvRecord;
-
-  constructor(env: EnvRecord = process.env) {
-    this.env = env;
-  }
+  constructor(
+    private readonly env: EnvRecord = process.env,
+    private readonly mapping: Readonly<
+      Record<string, ProviderEnvMapping>
+    > = PROVIDER_ENV_MAPPING,
+  ) {}
 
   async resolve(providerName: string): Promise<ProviderCredentials | null> {
-    const mapping = PROVIDER_ENV_MAPPING[normalizeProviderName(providerName)];
+    const mapping = this.mapping[normalizeProviderName(providerName)];
     if (!mapping) return null;
 
     const apiKey = this.env[mapping.apiKey];

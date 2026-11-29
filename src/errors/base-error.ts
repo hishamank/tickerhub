@@ -1,8 +1,7 @@
 /**
  * Base error class that all package errors extend from.
  *
- * Vendored from the source monorepo's `@repo/errors` to keep this package
- * self-contained. Provides a stable error code, HTTP-ish status code, an
+ * Provides a stable error code, HTTP-ish status code, an
  * operational/programmer-error flag, structured context, and JSON
  * serialization for logging.
  */

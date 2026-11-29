@@ -81,4 +81,95 @@ describe("CircuitBreaker", () => {
     expect(cb.getState()).toBe(CircuitState.CLOSED);
     vi.useRealTimers();
   });
+
+  it("re-opens when the half-open probe fails", async () => {
+    vi.useFakeTimers();
+    try {
+      const cb = new CircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 1000 });
+      const fail = async () => {
+        throw new Error("x");
+      };
+      await expect(cb.execute(fail)).rejects.toThrow();
+      vi.advanceTimersByTime(1001);
+      await expect(cb.execute(fail)).rejects.toThrow("x");
+      expect(cb.getState()).toBe(CircuitState.OPEN);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("admits a single probe while half-open", async () => {
+    vi.useFakeTimers();
+    try {
+      const cb = new CircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 1000 });
+      await expect(
+        cb.execute(async () => {
+          throw new Error("x");
+        }),
+      ).rejects.toThrow();
+      vi.advanceTimersByTime(1001);
+
+      let release!: (value: string) => void;
+      const probe = cb.execute(
+        () => new Promise<string>((resolve) => (release = resolve)),
+      );
+      expect(cb.getState()).toBe(CircuitState.HALF_OPEN);
+      expect(cb.allowsRequest()).toBe(false);
+      await expect(cb.execute(async () => "second")).rejects.toBeInstanceOf(
+        CircuitOpenError,
+      );
+
+      release("recovered");
+      expect(await probe).toBe("recovered");
+      expect(cb.getState()).toBe(CircuitState.CLOSED);
+      expect(cb.allowsRequest()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("allowsRequest reflects an open circuit until its reset timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const cb = new CircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 1000 });
+      expect(cb.allowsRequest()).toBe(true);
+      await expect(
+        cb.execute(async () => {
+          throw new Error("x");
+        }),
+      ).rejects.toThrow();
+      expect(cb.allowsRequest()).toBe(false);
+      vi.advanceTimersByTime(1001);
+      expect(cb.allowsRequest()).toBe(true); // a probe would be admitted
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports every state transition", async () => {
+    vi.useFakeTimers();
+    try {
+      const transitions: string[] = [];
+      const cb = new CircuitBreaker({
+        failureThreshold: 1,
+        resetTimeoutMs: 1000,
+        onStateChange: (next, previous) =>
+          transitions.push(`${previous}->${next}`),
+      });
+      await expect(
+        cb.execute(async () => {
+          throw new Error("x");
+        }),
+      ).rejects.toThrow();
+      vi.advanceTimersByTime(1001);
+      await cb.execute(async () => "ok");
+      expect(transitions).toEqual([
+        "CLOSED->OPEN",
+        "OPEN->HALF_OPEN",
+        "HALF_OPEN->CLOSED",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

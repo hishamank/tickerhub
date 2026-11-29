@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { AlphaVantageProvider } from "../alpha-vantage.js";
+import { AlphaVantageProvider, alphaVantageDefinition } from "../alpha-vantage.js";
+import { ProviderError, ProviderErrorCode } from "../../types/provider.js";
 
 const creds = { api_key: "test-key" };
 
@@ -22,9 +23,9 @@ describe("AlphaVantageProvider", () => {
   it("exposes correct metadata", () => {
     const p = new AlphaVantageProvider(creds);
     expect(p.name).toBe("alpha-vantage");
-    expect(p.supportedDataTypes).toContain("prices");
-    expect(p.supportedDataTypes).toContain("technicals");
-    expect(p.supportedDataTypes).toContain("forex_rate");
+    expect(alphaVantageDefinition.capabilities).toContain("prices");
+    expect(alphaVantageDefinition.capabilities).toContain("technicals");
+    expect(alphaVantageDefinition.capabilities).toContain("forex_rate");
   });
 
   it("fetches and maps a Global Quote", async () => {
@@ -159,5 +160,67 @@ describe("AlphaVantageProvider", () => {
     expect(hist).toHaveLength(1); // 2023-12-01 is filtered out of range
     expect(hist[0]?.date).toBe("2024-01-02");
     expect(hist[0]?.close).toBeCloseTo(1.085);
+  });
+
+  describe("refusals reported inside a 200 response", () => {
+    const failureOf = async (payload: unknown) => {
+      fetchMock.mockResolvedValue({ ok: true, json: async () => payload });
+      return new AlphaVantageProvider(creds).fetchQuote("AAPL").then(
+        () => null,
+        (error: ProviderError) => error,
+      );
+    };
+
+    it("maps a per-minute throttle note to a 60s rate-limit back-off", async () => {
+      const error = await failureOf({
+        Note: "Thank you for using Alpha Vantage! Our standard API call frequency is 5 calls per minute.",
+      });
+      expect(error).toMatchObject({
+        code: ProviderErrorCode.RATE_LIMIT_EXCEEDED,
+        retryAfter: 60,
+      });
+    });
+
+    it("maps the daily-limit notice to an hour-long back-off", async () => {
+      const error = await failureOf({
+        Information:
+          "We have detected your API key and our standard API rate limit is 25 requests per day.",
+      });
+      expect(error).toMatchObject({
+        code: ProviderErrorCode.RATE_LIMIT_EXCEEDED,
+        retryAfter: 3600,
+      });
+    });
+
+    it("maps a premium-endpoint notice to a refusal, not a throttle", async () => {
+      const error = await failureOf({
+        Information: "This is a premium endpoint. Please subscribe to a plan.",
+      });
+      expect(error?.code).toBe(ProviderErrorCode.AUTHENTICATION_FAILED);
+    });
+
+    it("maps an 'Error Message' payload to an invalid request (an answer)", async () => {
+      const error = await failureOf({
+        "Error Message": "Invalid API call. Please retry or visit the documentation.",
+      });
+      expect(error?.code).toBe(ProviderErrorCode.INVALID_REQUEST);
+    });
+
+    it("applies the same checks to the extended endpoints", async () => {
+      fetchMock.mockResolvedValue({
+        ok: true,
+        json: async () => ({ Note: "5 calls per minute" }),
+      });
+      await expect(
+        new AlphaVantageProvider(creds).fetchForexRate!("EUR", "USD"),
+      ).rejects.toMatchObject({ code: ProviderErrorCode.RATE_LIMIT_EXCEEDED });
+    });
+  });
+
+  it("does not implement dividends or events (no free endpoint to serve them)", () => {
+    const provider = new AlphaVantageProvider(creds);
+    expect("fetchDividends" in provider).toBe(false);
+    expect("fetchEvents" in provider).toBe(false);
+    expect(alphaVantageDefinition.capabilities).not.toContain("dividends");
   });
 });

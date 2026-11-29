@@ -1,7 +1,5 @@
 /**
  * Symbol-mapping types.
- *
- * `TickerMapping` is vendored from the source monorepo's `@repo/types`.
  */
 
 /** International ticker → US ADR mapping entry. */

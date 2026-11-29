@@ -62,6 +62,7 @@ describe("PolygonProvider", () => {
           get: expect.any(Function),
         }),
       }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     const calledUrl = fetchMock.mock.calls[0]?.[0];
     expect(calledUrl instanceof URL).toBe(true);

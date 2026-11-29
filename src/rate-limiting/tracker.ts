@@ -2,23 +2,26 @@
  * Rate Limit Tracker
  *
  * Tracks per-key rate-limit consumption across minute/hour/day/month windows.
- * Budget is PER KEY (each credential set gets its own budget), not global.
- * Key = hash of credentials (never store raw keys).
+ * Budget is PER KEY (each credential set gets its own budget), not global;
+ * keys are identified by a credential fingerprint, never the raw key.
  *
- * The window arithmetic lives here; the actual per-window state is held by an
- * injected RateLimitStore (in-memory by default, SQLite for durable budgets).
+ * The window arithmetic lives here; the per-window state is held by an injected
+ * RateLimitStore (in-memory by default, SQLite for durable budgets).
+ *
+ * `tryAcquire` is the hot-path entry point: it checks and consumes in one
+ * synchronous step, so concurrent requests cannot all pass the check before any
+ * of them is counted.
  */
 
-import { createHash } from "node:crypto";
-import { getLogger } from "../logging/index.js";
 import type {
   RateLimitStore,
   RateLimitWindow,
   RateLimitWindowState,
 } from "../ports/rate-limit-store.js";
-import { InMemoryRateLimitStore } from "../adapters/rate-limit/in-memory-rate-limit-store.js";
+import type { RateLimits } from "../types/provider.js";
+import { credentialFingerprint } from "../utils/credential-fingerprint.js";
 
-const logger = getLogger("rate-limit-tracker", "packages/provider-aggregator");
+export type { RateLimits };
 
 const WINDOW_MS: Record<RateLimitWindow, number> = {
   minute: 60 * 1000,
@@ -27,15 +30,16 @@ const WINDOW_MS: Record<RateLimitWindow, number> = {
   month: 30 * 24 * 60 * 60 * 1000, // rolling 30-day window
 };
 
-const WINDOWS: RateLimitWindow[] = ["minute", "hour", "day", "month"];
+const WINDOW_LIMIT: Record<RateLimitWindow, keyof RateLimits> = {
+  minute: "perMinute",
+  hour: "perHour",
+  day: "perDay",
+  month: "perMonth",
+};
 
-/** Per-window request limits for a provider (null/undefined = no limit). */
-export interface RateLimits {
-  perMinute?: number | null;
-  perHour?: number | null;
-  perDay?: number | null;
-  perMonth?: number | null;
-}
+const WINDOWS = Object.keys(WINDOW_MS) as RateLimitWindow[];
+
+type Credentials = Record<string, string> | null;
 
 /** Remaining requests per window; -1 means "no limit / not tracked". */
 export interface RemainingBudget {
@@ -45,35 +49,34 @@ export interface RemainingBudget {
   month: number;
 }
 
-function limitFor(limits: RateLimits, window: RateLimitWindow): number | null {
-  switch (window) {
-    case "minute":
-      return limits.perMinute ?? null;
-    case "hour":
-      return limits.perHour ?? null;
-    case "day":
-      return limits.perDay ?? null;
-    case "month":
-      return limits.perMonth ?? null;
-  }
-}
-
 export class RateLimitTracker {
-  constructor(
-    private readonly store: RateLimitStore = new InMemoryRateLimitStore(),
-  ) {}
+  constructor(private readonly store: RateLimitStore) {}
+
+  /**
+   * Consume one request if every limited window has budget. Returns false —
+   * consuming nothing — when the provider must be skipped.
+   */
+  tryAcquire(
+    credentials: Credentials,
+    providerName: string,
+    limits: RateLimits,
+  ): boolean {
+    if (this.isExhausted(credentials, providerName, limits)) return false;
+    this.record(credentials, providerName, limits);
+    return true;
+  }
 
   /** Record one consumed request against every window that has a limit. */
   record(
-    credentials: Record<string, string> | null,
+    credentials: Credentials,
     providerName: string,
     limits: RateLimits,
   ): void {
-    const keyHash = this.hashCredentials(credentials);
+    const keyHash = credentialFingerprint(credentials);
     const now = Date.now();
 
     for (const window of WINDOWS) {
-      const limit = limitFor(limits, window);
+      const limit = limits[WINDOW_LIMIT[window]] ?? null;
       if (limit === null) continue;
 
       const state = this.store.get(keyHash, providerName, window);
@@ -83,21 +86,19 @@ export class RateLimitTracker {
           : { used: 1, limit, windowStart: now };
       this.store.set(keyHash, providerName, window, next);
     }
-
-    logger.debug("Rate limit recorded", { provider: providerName });
   }
 
   /** True if any window with a limit is at/over quota in its active period. */
   isExhausted(
-    credentials: Record<string, string> | null,
+    credentials: Credentials,
     providerName: string,
     limits: RateLimits,
   ): boolean {
-    const keyHash = this.hashCredentials(credentials);
+    const keyHash = credentialFingerprint(credentials);
     const now = Date.now();
 
     for (const window of WINDOWS) {
-      const limit = limitFor(limits, window);
+      const limit = limits[WINDOW_LIMIT[window]] ?? null;
       if (limit === null) continue;
 
       const state = this.store.get(keyHash, providerName, window);
@@ -111,10 +112,10 @@ export class RateLimitTracker {
 
   /** Remaining budget per window for a provider (-1 if not limited/tracked). */
   getRemainingBudget(
-    credentials: Record<string, string> | null,
+    credentials: Credentials,
     providerName: string,
   ): RemainingBudget {
-    const keyHash = this.hashCredentials(credentials);
+    const keyHash = credentialFingerprint(credentials);
     const now = Date.now();
     const remaining: RemainingBudget = {
       minute: -1,
@@ -135,31 +136,8 @@ export class RateLimitTracker {
     return remaining;
   }
 
+  /** Clear all recorded usage. */
   reset(): void {
     this.store.reset();
-    logger.debug("Rate limit tracker reset");
-  }
-
-  private hashCredentials(credentials: Record<string, string> | null): string {
-    if (!credentials) {
-      return "no-key";
-    }
-    const keyString = JSON.stringify(credentials);
-    return createHash("sha256").update(keyString).digest("hex").slice(0, 16);
-  }
-}
-
-let trackerInstance: RateLimitTracker | null = null;
-
-export function getRateLimitTracker(): RateLimitTracker {
-  if (!trackerInstance) {
-    trackerInstance = new RateLimitTracker();
-  }
-  return trackerInstance;
-}
-
-export function resetRateLimitTracker(): void {
-  if (trackerInstance) {
-    trackerInstance.reset();
   }
 }

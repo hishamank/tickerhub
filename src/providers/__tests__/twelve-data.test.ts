@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { TwelveDataProvider } from "../twelve-data.js";
+import { TwelveDataProvider, twelveDataDefinition } from "../twelve-data.js";
 import {
   VALID_CREDENTIALS,
   mockResponse,
@@ -30,7 +30,7 @@ describe("TwelveDataProvider", () => {
     it("should create instance with valid credentials", () => {
       const p = new TwelveDataProvider({ api_key: "abc" });
       expect(p.name).toBe("twelve-data");
-      expect(p.supportedDataTypes).toEqual(["prices"]);
+      expect(twelveDataDefinition.capabilities).toEqual(["prices"]);
     });
 
     it("should throw ConfigurationError when credentials are null", () => {
@@ -88,19 +88,19 @@ describe("TwelveDataProvider", () => {
 
   describe("provider metadata", () => {
     it("should have correct rate limit config", () => {
-      expect(provider.rateLimit).toEqual({
-        requestsPerMinute: 8,
-        requestsPerDay: 800,
-        burstLimit: 4,
+      expect(twelveDataDefinition.rateLimits).toEqual({
+        perMinute: 8,
+        perDay: 800,
       });
     });
 
-    it("should support only prices data type", () => {
-      expect(provider.supportsDataType("prices")).toBe(true);
-      expect(provider.supportsDataType("dividends")).toBe(false);
-      expect(provider.supportsDataType("earnings")).toBe(false);
-      expect(provider.supportsDataType("events")).toBe(false);
-      expect(provider.supportsDataType("ratings")).toBe(false);
+    it("should implement only the price capabilities", () => {
+      expect(twelveDataDefinition.capabilities).toEqual(["prices"]);
+      expect(provider.fetchHistoricalPrices).toBeTypeOf("function");
+      expect("fetchDividends" in provider).toBe(false);
+      expect("fetchEarnings" in provider).toBe(false);
+      expect("fetchEvents" in provider).toBe(false);
+      expect("fetchRatings" in provider).toBe(false);
     });
   });
 });

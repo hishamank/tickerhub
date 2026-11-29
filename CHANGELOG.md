@@ -6,6 +6,84 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+An architecture pass. The service API (`createAggregator`, every
+`service.*` method, the ports, the SQLite/Redis adapters, `SwrCache.get`,
+`generateCacheKey`) is unchanged; the internals behind it were rebuilt, and
+several lower-level exports changed or were removed (see **Changed** and
+**Removed**). Persisted formats — cache keys, cache entries, rate-limit rows —
+are compatible with existing SQLite/Redis data.
+
+### Added
+
+- **Provider provenance**: `metadata.servedBy` names the provider that produced
+  the data, on fresh responses and cache hits alike.
+- **Explained empty results**: when no provider can answer, `metadata.warnings`
+  says which providers were skipped or failed and why (missing credentials,
+  rate limited, circuit open, the upstream error).
+- **Custom providers**: `createAggregator({ providers })` accepts
+  `ProviderDefinition`s, which get the same breaker, quota tracking, health
+  monitoring, and caching as the built-ins. `priorities` sets the order per data
+  type.
+- **Request deadlines**: every REST provider call goes through a shared
+  `HttpClient` with a timeout (15s default; `http: { timeoutMs, fetch }`).
+- **Lifecycle**: `aggregator.close()` waits for in-flight cache refreshes to
+  finish writing and stops background work. `healthFlushIntervalMs` flushes
+  health metrics on a timer.
+- **Health read model**: `aggregator.health` (`HealthMetricsQuery`) exposes live
+  metrics, remaining quota per window, and recent errors.
+- **Tuning options**: `ttl` (per-operation cache TTLs), `circuitBreaker`
+  (thresholds), and a `staleIfError` retention window on `TTLConfig`.
+- `InMemoryCache` is bounded (`maxEntries`, default 10,000; LRU eviction).
+  `SqliteCache` sweeps expired rows and exposes `purgeExpired()`.
+- `ConsoleLogger` takes a minimum `level`.
+- `docs/ARCHITECTURE.md`, and lint rules that enforce the layer boundaries it
+  describes.
+
+### Changed
+
+- **Provider order now follows `DEFAULT_PROVIDER_PRIORITIES` per data type.**
+  Previously a provider's rank was its best position across *all* data types,
+  so `prices` and `dividends` ran in the wrong order (Alpha Vantage, with 25
+  requests/day, was tried before Tiingo and Alpaca for quotes). A ConfigStore
+  override's `priority` is now compared against a provider's position in that
+  data type's default order.
+- **An outage is no longer cached as "no data".** A result is cached only if a
+  provider answered. Expired cache entries are retained (`staleIfError`,
+  default = `maxAge`) and served, flagged `stale` with a warning, when a refetch
+  gets no answer — where previously the fetch error propagated.
+- **`createAggregator({ logger })` now reaches every component.** Loggers are
+  injected; messages to an injected logger are prefixed with `[component]`.
+  The default `ConsoleLogger` writes `info` and above (it wrote `debug` before).
+- **Health status is real.** It is driven by the circuit breaker (`disabled`
+  when open, `degraded` while recovering or above a 30% failure rate).
+  Previously it was always `"enabled"`.
+- **Breaking — aggregator results**: `SmartAggregator`, `CryptoAggregator`, and
+  `ForexAggregator` methods resolve to a `QueryResult`
+  (`{ data, provider, answered, attempts }`) instead of bare data, and
+  `SmartAggregator` is constructed from `{ engine, executor, registry }`.
+- **Breaking — provider contract**: provider constructors take
+  `(credentials, context?)`. `supportedDataTypes` and `rateLimit` are gone from
+  `MarketDataProvider` / `BaseProvider`; that metadata lives on the provider's
+  `ProviderDefinition`.
+- **Breaking — registry**: `new ProviderRegistry({ configStore, definitions })`.
+  `ProviderMetadata` carries `rateLimits` (was four `rateLimitPer*` fields) and
+  `priority: number | null`. A ConfigStore row whose name has no provider
+  definition is ignored with a warning (it used to be listed and then fail on
+  every request).
+- **Breaking — misc signatures**: `new SwrCache(cache, { logger, ttl })`;
+  `new RateLimitTracker(store)` (store required); `ProviderQueryEngine` exposes
+  `query` / `queryList` (were `tryProviders` / `tryProvidersList`);
+  `executeWithAdrFallback` is now `withAdrFallback`; `HealthMonitor.updateStatus`
+  is now `setAvailability`.
+- `ProviderError` extends `BaseError` and lives in `errors/` (still exported
+  from the package root).
+- CoinGecko is routed for crypto only — it was also being tried for equity
+  quotes.
+- Alpha Vantage is no longer routed for dividends, and its `fetchDividends` /
+  `fetchEvents` methods are removed: neither had a free endpoint behind it, and
+  the dividends call spent one of the 25 daily requests to return `[]`. Its in-provider 2s pacing is removed; the rate limiter
+  enforces its quota.
+
 ### Fixed
 
 - Accept Yahoo index, FX, and futures symbols (`^GSPC`, `^VIX`, `AED=X`,
@@ -14,6 +92,49 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pairs and rejecting unsupported punctuation.
 - Map Yahoo earnings history months to integer fiscal quarters (`Q1`–`Q4`)
   while preserving the original EPS fields.
+- **Unknown symbols no longer open a healthy provider's circuit breaker.** Only
+  provider failures (network, timeout, 5xx) count; "symbol not found", spent
+  quota, and rejected keys do not.
+- **Rate limits are enforced under concurrency and count failed calls.** Budget
+  is reserved before the call rather than recorded after a success, and a
+  provider that answers 429 is backed off for its `Retry-After`.
+- **A rejected or throttled API key is isolated to that key**, so one tenant's
+  bad credentials cannot disable a provider for others. A refusal (401/403)
+  cools the key down only for the data type refused, so a plan-gated endpoint
+  does not take the provider's other endpoints offline.
+- **Providers now emit the codes the core routes on**, pinned by a
+  failure-contract suite run against every REST provider:
+  - Alpha Vantage's throttle and plan notices arrive inside a 200 response and
+    were read as "symbol not found"; they are now a rate-limit back-off (an
+    hour for the daily limit) or a refusal.
+  - Finnhub mapped every non-2xx status to a network error; 401/403/404/429
+    are now distinguished.
+  - FMP and Alpaca treated 404, and CoinGecko 401/403/404, as an outage.
+  - The Yahoo SDK's "quote not found" / "symbol may be delisted" errors and
+    HTTP 404/429 were treated as Yahoo being down.
+- **`Date` fields survive Redis/SQLite caches.** Cached values came back with
+  dates as strings, contradicting their types.
+- A 0% provider success rate was reported as 100%.
+- Provider instances are pooled per credential set instead of rebuilt on every
+  attempt.
+- The registry's 5-minute refresh never ran on the query path; ConfigStore
+  changes are now picked up.
+- A failing cache backend no longer fails the request.
+- `getBatchQuotes` fetches with bounded concurrency.
+
+### Removed
+
+- The global logger seam: `getLogger`, `setLoggerFactory`, `resetLoggerFactory`.
+- `ProviderFactory`, `BUILTIN_PROVIDERS`, and `PROVIDER_RELIABILITY_SCORES` —
+  superseded by `BUILTIN_PROVIDER_DEFINITIONS`.
+- `FailureDetector` and `RecoveryManager` (never wired in; the circuit breaker
+  is the single disable/recover mechanism), with `DEFAULT_THRESHOLDS`,
+  `DEFAULT_RECOVERY_CONFIG`, and their types.
+- Module singletons `getRateLimitTracker` / `resetRateLimitTracker`, and the
+  mutable global `setTTL` (use the `ttl` option).
+- Unused types: `RateLimitConfig`, `ProviderConfig`, `ProviderPriorityConfig`,
+  `ProviderReliabilityScores`, `MarketDataRequest`, `ProviderCapability`,
+  `HealthStatus`.
 
 ## [0.2.0] - 2026-06-12
 

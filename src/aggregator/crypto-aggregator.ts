@@ -10,20 +10,24 @@ import type {
   HistoricalPrice,
   CryptoMarket,
 } from "../types/index.js";
-import type { ProviderQueryEngine } from "./provider-query-engine.js";
+import { SYSTEM_USER } from "../types/provider.js";
+import {
+  capability,
+  type ProviderQueryEngine,
+  type QueryResult,
+} from "./provider-query-engine.js";
 
 export class CryptoAggregator {
   constructor(private readonly engine: ProviderQueryEngine) {}
 
   fetchQuote(
     symbol: string,
-    userId: string = "system",
-  ): Promise<QuoteData | null> {
-    return this.engine.tryProviders<QuoteData | null>(
+    userId: string = SYSTEM_USER,
+  ): Promise<QueryResult<QuoteData | null>> {
+    return this.engine.query(
       "crypto_quote",
-      symbol,
       userId,
-      (p) => (p.fetchCryptoQuote ? (s) => p.fetchCryptoQuote!(s) : undefined),
+      capability("fetchCryptoQuote", symbol),
     );
   }
 
@@ -31,28 +35,23 @@ export class CryptoAggregator {
     symbol: string,
     from: Date,
     to: Date,
-    userId: string = "system",
-  ): Promise<HistoricalPrice[]> {
-    return this.engine.tryProvidersList<HistoricalPrice>(
+    userId: string = SYSTEM_USER,
+  ): Promise<QueryResult<HistoricalPrice[]>> {
+    return this.engine.queryList(
       "crypto_historical",
-      symbol,
       userId,
-      (p) =>
-        p.fetchCryptoHistorical
-          ? (s) => p.fetchCryptoHistorical!(s, from, to)
-          : undefined,
+      capability("fetchCryptoHistorical", symbol, from, to),
     );
   }
 
   fetchMarkets(
     limit: number = 50,
-    userId: string = "system",
-  ): Promise<CryptoMarket[]> {
-    return this.engine.tryProvidersList<CryptoMarket>(
+    userId: string = SYSTEM_USER,
+  ): Promise<QueryResult<CryptoMarket[]>> {
+    return this.engine.queryList(
       "crypto_markets",
-      "",
       userId,
-      (p) => (p.fetchCryptoMarkets ? () => p.fetchCryptoMarkets!(limit) : undefined),
+      capability("fetchCryptoMarkets", limit),
     );
   }
 }

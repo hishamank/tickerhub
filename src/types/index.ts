@@ -1,20 +1,17 @@
 /**
  * Types Index
  *
- * Re-exports all types from the provider-aggregator package.
+ * Re-exports the package's domain and contract types.
  */
 
 // Provider types
 export type {
   DataType,
-  RateLimitConfig,
+  RateLimits,
   ProviderStatus,
-  HealthStatus,
   MarketDataProvider,
-  MarketDataRequest,
   ResponseMetadata,
   MarketDataResponse,
-  ProviderCapability,
 } from './provider.js';
 
 export { ProviderErrorCode, ProviderError } from './provider.js';
@@ -47,14 +44,8 @@ export type { MacroIndicatorData } from './macro.js';
 // Cache types
 export type {
   CacheEntry,
+  LoadResult,
   SwrOptions,
   TTLConfig,
   CacheStats,
 } from './cache.js';
-
-// Config types
-export type {
-  ProviderConfig,
-  ProviderPriorityConfig,
-  ProviderReliabilityScores,
-} from './config.js';

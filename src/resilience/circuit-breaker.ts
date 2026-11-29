@@ -1,9 +1,11 @@
 /**
  * Circuit breaker.
  *
- * Vendored (behavior-preserving) from `@repo/resilience`, with the global
- * logger replaced by an injectable `Logger` and the `StateError` dependency
- * replaced by a local `CircuitOpenError`.
+ * CLOSED → (failureThreshold consecutive failures) → OPEN → (resetTimeoutMs)
+ * → HALF_OPEN → one probe: success closes it, failure re-opens it.
+ *
+ * While HALF_OPEN only a single probe is in flight; concurrent calls are
+ * rejected like an OPEN circuit, so a recovering provider is not stampeded.
  */
 
 import {
@@ -12,7 +14,6 @@ import {
   type CircuitBreakerConfig,
 } from "./types.js";
 import { BaseError } from "../errors/base-error.js";
-import { noopLogger } from "../adapters/logging/noop-logger.js";
 import type { Logger } from "../ports/logger.js";
 
 /** Thrown when a call is rejected because the breaker is OPEN. */
@@ -27,29 +28,46 @@ export class CircuitOpenError extends BaseError {
   }
 }
 
-type ResolvedConfig = Required<Omit<CircuitBreakerConfig, "logger">>;
+type ResolvedConfig = Required<
+  Omit<CircuitBreakerConfig, "logger" | "onStateChange">
+>;
 
 export class CircuitBreaker {
   private state: CircuitState = CircuitState.CLOSED;
   private failureCount = 0;
   private lastFailureTime = 0;
+  private probeInFlight = false;
   private readonly config: ResolvedConfig;
-  private readonly logger: Logger;
+  private readonly logger: Logger | undefined;
+  private readonly onStateChange: CircuitBreakerConfig["onStateChange"];
 
   constructor(config: CircuitBreakerConfig = {}) {
-    const { logger, ...rest } = config;
+    const { logger, onStateChange, ...rest } = config;
     this.config = { ...DEFAULT_CIRCUIT_BREAKER_CONFIG, name: "default", ...rest };
-    this.logger = logger ?? noopLogger;
+    this.logger = logger;
+    this.onStateChange = onStateChange;
+  }
+
+  /**
+   * True if `execute` would currently run the call rather than reject it.
+   * Lets callers skip work (e.g. consuming rate-limit budget) for a call the
+   * breaker is going to refuse anyway.
+   */
+  allowsRequest(): boolean {
+    if (this.state === CircuitState.CLOSED) return true;
+    if (this.state === CircuitState.HALF_OPEN) return !this.probeInFlight;
+    return this.shouldAttemptReset();
   }
 
   async execute<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.state === CircuitState.OPEN) {
-      if (this.shouldAttemptReset()) {
-        this.transitionTo(CircuitState.HALF_OPEN);
-      } else {
-        throw new CircuitOpenError(this.config.name, { state: this.state });
-      }
+    if (!this.allowsRequest()) {
+      throw new CircuitOpenError(this.config.name, { state: this.state });
     }
+    if (this.state === CircuitState.OPEN) {
+      this.transitionTo(CircuitState.HALF_OPEN);
+    }
+    const isProbe = this.state === CircuitState.HALF_OPEN;
+    if (isProbe) this.probeInFlight = true;
 
     try {
       const result = await fn();
@@ -58,6 +76,8 @@ export class CircuitBreaker {
     } catch (error) {
       this.onFailure(error);
       throw error;
+    } finally {
+      if (isProbe) this.probeInFlight = false;
     }
   }
 
@@ -93,9 +113,10 @@ export class CircuitBreaker {
   private transitionTo(newState: CircuitState): void {
     const oldState = this.state;
     this.state = newState;
-    this.logger.info(
+    this.logger?.info(
       `Circuit breaker "${this.config.name}" state changed: ${oldState} -> ${newState}`,
     );
+    this.onStateChange?.(newState, oldState);
   }
 
   getState(): CircuitState {

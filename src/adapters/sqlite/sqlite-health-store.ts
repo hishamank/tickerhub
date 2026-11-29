@@ -5,7 +5,7 @@
  * table. Timestamps are stored as epoch milliseconds.
  */
 
-import type { Database } from "better-sqlite3";
+import type { Database, Statement } from "better-sqlite3";
 import type {
   HealthMetricsStore,
   HealthMetricRecord,
@@ -33,54 +33,55 @@ const toDate = (ms: number | null): Date | null =>
   ms === null ? null : new Date(ms);
 
 export class SqliteHealthStore implements HealthMetricsStore {
-  constructor(private readonly db: Database) {
-    ensureSchema(this.db);
+  private readonly insertStmt: Statement<unknown[]>;
+  private readonly deleteOlderStmt: Statement<[number]>;
+  private readonly recentStmt: Statement<[string, number], HealthRow>;
+
+  constructor(db: Database) {
+    ensureSchema(db);
+    this.insertStmt = db.prepare(
+      `INSERT INTO provider_health_metrics
+       (provider_name, timestamp, success_count, failure_count,
+        avg_latency_ms, consecutive_failures, status, last_success_at,
+        last_failure_at, disabled_at, disabled_reason)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    this.deleteOlderStmt = db.prepare(
+      "DELETE FROM provider_health_metrics WHERE timestamp < ?",
+    );
+    this.recentStmt = db.prepare(
+      `SELECT * FROM provider_health_metrics
+       WHERE provider_name = ?
+       ORDER BY timestamp DESC
+       LIMIT ?`,
+    );
   }
 
   async insertHealthMetric(metric: HealthMetricRecord): Promise<void> {
-    this.db
-      .prepare(
-        `INSERT INTO provider_health_metrics
-         (provider_name, timestamp, success_count, failure_count,
-          avg_latency_ms, consecutive_failures, status, last_success_at,
-          last_failure_at, disabled_at, disabled_reason)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        metric.providerName,
-        metric.timestamp.getTime(),
-        metric.successCount,
-        metric.failureCount,
-        metric.avgLatencyMs,
-        metric.consecutiveFailures,
-        metric.status,
-        toMs(metric.lastSuccessAt),
-        toMs(metric.lastFailureAt),
-        toMs(metric.disabledAt),
-        metric.disabledReason ?? null,
-      );
+    this.insertStmt.run(
+      metric.providerName,
+      metric.timestamp.getTime(),
+      metric.successCount,
+      metric.failureCount,
+      metric.avgLatencyMs,
+      metric.consecutiveFailures,
+      metric.status,
+      toMs(metric.lastSuccessAt),
+      toMs(metric.lastFailureAt),
+      toMs(metric.disabledAt),
+      metric.disabledReason ?? null,
+    );
   }
 
   async deleteOlderThan(date: Date): Promise<void> {
-    this.db
-      .prepare("DELETE FROM provider_health_metrics WHERE timestamp < ?")
-      .run(date.getTime());
+    this.deleteOlderStmt.run(date.getTime());
   }
 
   async getRecentMetrics(
     providerName: string,
     limit: number,
   ): Promise<HealthMetricRecord[]> {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM provider_health_metrics
-         WHERE provider_name = ?
-         ORDER BY timestamp DESC
-         LIMIT ?`,
-      )
-      .all(providerName, limit) as HealthRow[];
-
-    return rows.map((row) => ({
+    return this.recentStmt.all(providerName, limit).map((row) => ({
       providerName: row.provider_name,
       timestamp: new Date(row.timestamp),
       successCount: row.success_count,

@@ -1,9 +1,5 @@
 /**
  * Shared test helpers and fixtures for Twelve Data provider tests.
- *
- * Note: vi.mock factories cannot reference imports (they are hoisted),
- * so mock objects for @repo/logger and @repo/errors must be inlined
- * directly in each test file's vi.mock() call.
  */
 
 export const VALID_CREDENTIALS = { api_key: "test-api-key-123" };

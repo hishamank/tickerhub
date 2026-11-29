@@ -1,13 +1,17 @@
-import { getLogger } from "../logging/index.js";
 /**
  * Yahoo Finance Provider
  *
- * Implements the MarketDataProvider interface for Yahoo Finance API.
- * Free tier with no API key required, but has rate limits (~2000 calls/hour).
+ * Implements the MarketDataProvider interface over the `yahoo-finance2` SDK.
+ * Keyless. Yahoo throttles by IP without a documented quota.
  */
 
 import YahooFinance from "yahoo-finance2";
 import { BaseProvider } from "./base-provider.js";
+import type {
+  ProviderContext,
+  ProviderDefinition,
+} from "./provider-definition.js";
+import type { ProviderCredentials } from "../ports/credential-provider.js";
 import type {
   QuoteData,
   DividendData,
@@ -15,8 +19,6 @@ import type {
   EarningsData,
   HistoricalPrice,
   CompanyProfile,
-  DataType,
-  RateLimitConfig,
 } from "../types/index.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import {
@@ -36,9 +38,9 @@ import {
   mapSplitEvents,
   mapHistorical,
   mapYahooProfile,
+  classifyYahooError,
 } from "./yahoo-mappers.js";
 
-const logger = getLogger("yahoo-finance", "provider-aggregator/providers");
 
 // yahoo-finance2 v3 ships dual CJS/ESM with an awkward default export: under
 // ESM the default is the class, but in a bundled-CJS consumer the interop
@@ -48,24 +50,25 @@ type YahooFinanceCtor = typeof YahooFinance;
 const ResolvedYahooFinance: YahooFinanceCtor =
   (YahooFinance as unknown as { default?: YahooFinanceCtor }).default ??
   YahooFinance;
-const yahooFinance = new ResolvedYahooFinance();
 
 export class YahooFinanceProvider extends BaseProvider {
   readonly name = "yahoo-finance";
-  readonly supportedDataTypes: DataType[] = [
-    "prices",
-    "dividends",
-    "earnings",
-    "events",
-    "profile",
-  ];
-  readonly rateLimit: RateLimitConfig = {
-    requestsPerHour: 2000, // Yahoo Finance free tier limit
-  };
 
-  constructor(_credentials: Record<string, string> | null = null) {
-    super();
-    // Yahoo Finance doesn't require API key
+  /** SDK client, owned by this instance (it holds Yahoo's cookie/crumb state). */
+  private readonly client: InstanceType<YahooFinanceCtor>;
+
+  /** Yahoo Finance is keyless; `_credentials` exists for a uniform signature. */
+  constructor(
+    _credentials: ProviderCredentials | null = null,
+    context?: Partial<ProviderContext>,
+  ) {
+    super(context);
+    this.client = new ResolvedYahooFinance();
+  }
+
+  /** Map SDK errors Yahoo-specifically first, then fall back to the default. */
+  protected override handleHttpError(error: unknown, context: string): never {
+    throw classifyYahooError(error) ?? super.handleHttpError(error, context);
   }
 
   /**
@@ -76,7 +79,7 @@ export class YahooFinanceProvider extends BaseProvider {
 
     try {
       const normalizedSymbol = symbol.toUpperCase();
-      const quote = await yahooFinance.quote(normalizedSymbol);
+      const quote = await this.client.quote(normalizedSymbol);
 
       if (!quote) {
         throw new ProviderError(
@@ -120,7 +123,7 @@ export class YahooFinanceProvider extends BaseProvider {
       const normalizedSymbol = symbol.toUpperCase();
 
       // Use historical data endpoint for dividends
-      const result = await yahooFinance.historical(normalizedSymbol, {
+      const result = await this.client.historical(normalizedSymbol, {
         period1: startDate || new Date(Date.now() - 365 * 24 * 60 * 60 * 1000), // Default: 1 year ago
         period2: endDate || new Date(),
         events: "dividends",
@@ -152,7 +155,7 @@ export class YahooFinanceProvider extends BaseProvider {
       const normalizedSymbol = symbol.toUpperCase();
 
       // Use historical data endpoint for splits
-      const result = await yahooFinance.historical(normalizedSymbol, {
+      const result = await this.client.historical(normalizedSymbol, {
         period1: new Date(Date.now() - 5 * 365 * 24 * 60 * 60 * 1000), // 5 years ago
         period2: new Date(),
         events: "split",
@@ -190,7 +193,7 @@ export class YahooFinanceProvider extends BaseProvider {
       const normalizedSymbol = symbol.toUpperCase();
 
       // Use quoteSummary to get earnings calendar
-      const result = await yahooFinance.quoteSummary(normalizedSymbol, {
+      const result = await this.client.quoteSummary(normalizedSymbol, {
         modules: ["earningsHistory", "earningsTrend"],
       });
 
@@ -264,7 +267,7 @@ export class YahooFinanceProvider extends BaseProvider {
     try {
       const normalizedSymbol = symbol.toUpperCase();
 
-      const result = await yahooFinance.historical(normalizedSymbol, {
+      const result = await this.client.historical(normalizedSymbol, {
         period1: startDate,
         period2: endDate,
         interval: "1d",
@@ -288,7 +291,7 @@ export class YahooFinanceProvider extends BaseProvider {
 
     try {
       const normalizedSymbol = symbol.toUpperCase();
-      const result = await yahooFinance.quoteSummary(normalizedSymbol, {
+      const result = await this.client.quoteSummary(normalizedSymbol, {
         modules: ["assetProfile", "price", "defaultKeyStatistics"],
       });
       if (!result) return null;
@@ -312,11 +315,27 @@ export class YahooFinanceProvider extends BaseProvider {
   override async healthCheck(): Promise<boolean> {
     try {
       // Try to fetch a well-known symbol (Apple) as a health check
-      await yahooFinance.quote("AAPL");
+      await this.client.quote("AAPL");
       return true;
     } catch (error) {
-      logger.error("[yahoo-finance] Health check failed:", error);
+      this.logger.error("Health check failed:", error);
       return false;
     }
   }
 }
+
+/** Keyless; undocumented IP throttling, so no modelled quota. */
+export const yahooFinanceDefinition: ProviderDefinition = {
+  name: "yahoo-finance",
+  requiresKey: false,
+  rateLimits: {},
+  reliabilityScore: 4.5,
+  capabilities: [
+    "prices",
+    "dividends",
+    "earnings",
+    "events",
+    "profile",
+  ],
+  create: (credentials, context) => new YahooFinanceProvider(credentials, context),
+};

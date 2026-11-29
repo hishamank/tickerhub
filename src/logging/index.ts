@@ -1,36 +1,34 @@
 /**
- * Logger factory seam.
+ * Logging primitives for the core.
  *
- * Internal modules obtain a `Logger` via `getLogger(name)`. By default this
- * returns a namespaced `ConsoleLogger`. The composition root (`createAggregator`)
- * can install a different factory — e.g. to route all internal logging through
- * a user-supplied logger — via `setLoggerFactory`.
- *
- * This is the single logging seam for the package; modules never reach for a
- * global logger from elsewhere.
+ * Loggers are injected, never looked up: the composition root
+ * (`createAggregator`) decides what each component logs to and hands it in.
+ * A component built without a logger gets `silentLogger`.
  */
 
 import type { Logger } from "../ports/logger.js";
-import { ConsoleLogger } from "../adapters/logging/console-logger.js";
 
-export type LoggerFactory = (name: string) => Logger;
+/** Produces the logger for a named component (e.g. `"provider-registry"`). */
+export type LoggerFactory = (scope: string) => Logger;
 
-let factory: LoggerFactory = (name) => new ConsoleLogger(name);
-
-/** Install a custom logger factory (used by the composition root). */
-export function setLoggerFactory(next: LoggerFactory): void {
-  factory = next;
-}
-
-/** Reset the factory to the default namespaced ConsoleLogger. */
-export function resetLoggerFactory(): void {
-  factory = (name) => new ConsoleLogger(name);
-}
+/** Null-object logger: the default for components built without one. */
+export const silentLogger: Logger = Object.freeze({
+  debug(): void {},
+  info(): void {},
+  warn(): void {},
+  error(): void {},
+});
 
 /**
- * Get a namespaced logger. The second argument (scope) is accepted for
- * call-site compatibility and folded into the logger name.
+ * Wrap a logger so every message is prefixed with `[scope]`. Used when one
+ * injected logger serves every component, so its output stays attributable.
  */
-export function getLogger(name: string, scope?: string): Logger {
-  return factory(scope ? `${name}:${scope}` : name);
+export function scopedLogger(logger: Logger, scope: string): Logger {
+  const prefix = `[${scope}] `;
+  return {
+    debug: (message, context) => logger.debug(prefix + message, context),
+    info: (message, context) => logger.info(prefix + message, context),
+    warn: (message, context) => logger.warn(prefix + message, context),
+    error: (message, context) => logger.error(prefix + message, context),
+  };
 }

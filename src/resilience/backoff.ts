@@ -1,7 +1,5 @@
 /**
  * Exponential backoff with optional jitter.
- *
- * Vendored (behavior-preserving) from `@repo/resilience`.
  */
 
 import { DEFAULT_RETRY_CONFIG, type RetryConfig } from "./types.js";

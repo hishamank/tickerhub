@@ -1,24 +1,23 @@
 /**
  * Base Provider Abstract Class
  *
- * Abstract base that all market data providers extend. Provides shared helpers
- * (symbol validation, HTTP error mapping, a default health check) and enforces
- * the `MarketDataProvider` contract.
+ * Abstract base that all built-in market data providers extend. Holds the
+ * injected collaborators (logger, HTTP client) and shared helpers (symbol
+ * validation, HTTP error mapping, a default health check).
  *
- * Capability model: a provider advertises what it supports via
- * `supportedDataTypes`, and implements ONLY the optional fetch methods it
+ * Capability model: a provider implements ONLY the optional fetch methods it
  * actually supports. The base class intentionally does NOT provide throwing
- * stubs for the optional methods — so a missing method is genuinely absent
- * (`typeof provider.fetchX === "function"` is meaningful), and the aggregator
- * never dispatches to an unsupported capability.
+ * stubs for the optional methods — a missing method is genuinely absent, and
+ * the aggregator never dispatches to an unsupported capability.
  */
 
-import type {
-  MarketDataProvider,
-  QuoteData,
-  DataType,
-  RateLimitConfig,
-} from "../types/index.js";
+import type { Logger } from "../ports/logger.js";
+import type { HttpClient } from "../http/http-client.js";
+import type { MarketDataProvider, QuoteData } from "../types/index.js";
+import {
+  resolveProviderContext,
+  type ProviderContext,
+} from "./provider-definition.js";
 import {
   validateSymbol as validateSymbolUtil,
   handleHttpError as handleHttpErrorUtil,
@@ -26,8 +25,20 @@ import {
 
 export abstract class BaseProvider implements MarketDataProvider {
   abstract readonly name: string;
-  abstract readonly supportedDataTypes: DataType[];
-  abstract readonly rateLimit: RateLimitConfig;
+
+  protected readonly logger: Logger;
+  protected readonly http: HttpClient;
+
+  /**
+   * @param context - Collaborators supplied by the composition root. Omitted
+   *   when a provider is constructed directly: logging is then silent and the
+   *   default HTTP client (15s deadline, global `fetch`) is used.
+   */
+  constructor(context?: Partial<ProviderContext>) {
+    const resolved = resolveProviderContext(context);
+    this.logger = resolved.logger;
+    this.http = resolved.http;
+  }
 
   /**
    * Required: fetch current stock quote.
@@ -40,11 +51,6 @@ export abstract class BaseProvider implements MarketDataProvider {
    */
   async healthCheck(): Promise<boolean> {
     return true;
-  }
-
-  /** Helper: check if provider supports a specific data type. */
-  supportsDataType(dataType: DataType): boolean {
-    return this.supportedDataTypes.includes(dataType);
   }
 
   /** Helper: validate symbol format (basic validation). */
