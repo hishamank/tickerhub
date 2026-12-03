@@ -7,6 +7,7 @@
 
 import YahooFinance from "yahoo-finance2";
 import { DEFAULT_HTTP_TIMEOUT_MS, withTimeout } from "../http/http-client.js";
+import { describeError } from "../utils/redact.js";
 import { BaseProvider } from "./base-provider.js";
 import type {
   ProviderContext,
@@ -332,7 +333,9 @@ export class YahooFinanceProvider extends BaseProvider {
       await this.sdk(this.client.quote("AAPL"), "healthCheck");
       return true;
     } catch (error) {
-      this.logger.error("Health check failed:", error);
+      this.logger.error("Health check failed", {
+        error: describeError(error),
+      });
       return false;
     }
   }

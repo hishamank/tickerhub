@@ -99,15 +99,19 @@ export const myProviderDefinition: ProviderDefinition = {
 Rules of the road:
 
 - **Use `this.http.fetch`, never the global `fetch`.** It carries the request
-  deadline and is how the transport is injected.
+  deadline, charges each request to the quota, and is how the transport is
+  injected.
 - **Use `this.logger`.** Never a module-level logger; never `console`.
 - **Throw the right `ProviderError` code** — the core routes on it:
   `SYMBOL_NOT_FOUND` / `INVALID_REQUEST` mean "I answered, there is no data"
-  (the provider stays healthy); `RATE_LIMIT_EXCEEDED` and
-  `AUTHENTICATION_FAILED` back off the credential; anything else counts against
+  (the provider stays healthy); `RATE_LIMIT_EXCEEDED`, `AUTHENTICATION_FAILED`
+  and `ENTITLEMENT_REQUIRED` (valid key, data outside its plan) back off the
+  credential; anything else counts against
   the circuit breaker. `httpStatusError` maps the standard statuses for you.
   If the API reports failures inside a 200 response (as Alpha Vantage does),
   check the payload and throw — otherwise a throttled call looks like "no data".
+- **Never put a key in an error or a log.** Pass the key to `handleHttpError`'s
+  `secrets`, and log `describeError(error, [key])` rather than the raw error.
 - **Return `null` / `[]` for "no data"**, and validate what you return with
   the schemas in `types/validation.ts`.
 - **Implement only the methods the provider supports.** A missing method *is*

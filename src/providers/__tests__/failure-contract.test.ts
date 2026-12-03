@@ -2,7 +2,7 @@
  * The failure contract, checked against the real providers.
  *
  * The aggregation core routes on how a failure is *classified*
- * (`classifyProviderFailure`): a "no data" answer is cacheable, a throttled or
+ * (`classifyProviderFailure`): "no data" counts as an answer, a throttled or
  * refused key cools down, and only real unavailability counts against the
  * circuit breaker. That is only as good as the codes the providers actually
  * emit — so this suite drives every REST provider with each failure and pins
@@ -96,7 +96,7 @@ describe("provider failure contract", () => {
 
     it("HTTP 403 → unauthorized (a refusal, never a cacheable empty answer)", async () => {
       // Bad key or plan-gated endpoint: the key cools down for that data type
-      // and the core falls back. Degrading it to "no data" would cache an
+      // and the core falls back. Degrading it to "no data" would report an
       // authoritative empty result and skip stale-if-error.
       respondWith(403);
       expect(await classify(name)).toBe("unauthorized");
@@ -152,4 +152,22 @@ describe("provider failure contract", () => {
       }
     }
   });
+
+  it.each(["finnhub", "fmp", "polygon"])(
+    "%s redacts a bare key its refusal echoes back",
+    async (name) => {
+      const echo = "Subscription missing for credential SECRET-KEY-VALUE";
+      respondWith(403, { error: echo, "Error Message": echo });
+      const provider = REST_PROVIDERS.find((d) => d.name === name)!.create(
+        { api_key: "SECRET-KEY-VALUE" },
+        {
+          logger: { debug() {}, info() {}, warn() {}, error() {} },
+          http: { fetch: (url, init) => fetch(url, init) },
+        },
+      );
+      const error = await provider.fetchDividends!("AAPL").catch((e: Error) => e);
+      expect(error).toMatchObject({ code: "ENTITLEMENT_REQUIRED" });
+      expect((error as Error).message).not.toContain("SECRET-KEY-VALUE");
+    },
+  );
 });

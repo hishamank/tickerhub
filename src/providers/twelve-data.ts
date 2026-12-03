@@ -10,6 +10,7 @@
 
 import { ConfigurationError } from "../errors/index.js";
 import { httpStatusError, validateSymbol } from "./provider-utils.js";
+import { describeError } from "../utils/redact.js";
 import { BaseProvider } from "./base-provider.js";
 import type {
   ProviderContext,
@@ -144,14 +145,17 @@ export class TwelveDataProvider extends BaseProvider {
         return [];
       }
 
-      return data.values.map((item) => ({
-        date: item.datetime,
-        open: parseFloat(item.open),
-        high: parseFloat(item.high),
-        low: parseFloat(item.low),
-        close: parseFloat(item.close),
-        volume: parseInt(item.volume, 10) || undefined,
-      }));
+      // Twelve Data answers newest-first; the domain contract is oldest-first.
+      return data.values
+        .map((item) => ({
+          date: item.datetime,
+          open: parseFloat(item.open),
+          high: parseFloat(item.high),
+          low: parseFloat(item.low),
+          close: parseFloat(item.close),
+          volume: parseInt(item.volume, 10) || undefined,
+        }))
+        .sort((a, b) => a.date.localeCompare(b.date));
     } catch (error) {
       if (error instanceof ProviderError) {
         throw error;
@@ -175,7 +179,9 @@ export class TwelveDataProvider extends BaseProvider {
 
       return true;
     } catch (error) {
-      this.logger.error("Health check failed:", error);
+      this.logger.error("Health check failed", {
+        error: describeError(error, [this.apiKey]),
+      });
       return false;
     }
   }

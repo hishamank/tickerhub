@@ -16,6 +16,8 @@ export enum ProviderErrorCode {
   RATE_LIMIT_EXCEEDED = "RATE_LIMIT_EXCEEDED",
   SYMBOL_NOT_FOUND = "SYMBOL_NOT_FOUND",
   AUTHENTICATION_FAILED = "AUTHENTICATION_FAILED",
+  /** Valid credentials, but the plan does not include this endpoint or data. */
+  ENTITLEMENT_REQUIRED = "ENTITLEMENT_REQUIRED",
   NETWORK_ERROR = "NETWORK_ERROR",
   TIMEOUT = "TIMEOUT",
   INVALID_REQUEST = "INVALID_REQUEST",
@@ -26,6 +28,7 @@ const STATUS_BY_CODE: Record<ProviderErrorCode, number> = {
   [ProviderErrorCode.RATE_LIMIT_EXCEEDED]: 429,
   [ProviderErrorCode.SYMBOL_NOT_FOUND]: 404,
   [ProviderErrorCode.AUTHENTICATION_FAILED]: 401,
+  [ProviderErrorCode.ENTITLEMENT_REQUIRED]: 403,
   [ProviderErrorCode.NETWORK_ERROR]: 502,
   [ProviderErrorCode.TIMEOUT]: 504,
   [ProviderErrorCode.INVALID_REQUEST]: 400,
@@ -59,8 +62,8 @@ export class ProviderError extends BaseError {
  *   symbol, malformed request). The provider is healthy and its answer counts.
  * - `rate_limited` — this credential's quota is spent. Back off the credential;
  *   the provider is healthy.
- * - `unauthorized` — this credential was rejected. Back off the credential;
- *   the provider is healthy for everyone else.
+ * - `unauthorized` — this credential was rejected, or its plan does not include
+ *   the data. Back off the credential; the provider is healthy for everyone else.
  * - `unavailable` — the provider could not answer (network, timeout, malformed
  *   response). Counts against its circuit breaker.
  */
@@ -79,10 +82,19 @@ export function classifyProviderFailure(error: unknown): ProviderFailureKind {
       case ProviderErrorCode.RATE_LIMIT_EXCEEDED:
         return "rate_limited";
       case ProviderErrorCode.AUTHENTICATION_FAILED:
+      case ProviderErrorCode.ENTITLEMENT_REQUIRED:
         return "unauthorized";
       default:
         return "unavailable";
     }
   }
   return "unavailable";
+}
+
+/** True for a plan denial: valid credentials, data outside the subscription. */
+export function isEntitlementDenied(error: unknown): boolean {
+  return (
+    error instanceof ProviderError &&
+    error.code === ProviderErrorCode.ENTITLEMENT_REQUIRED
+  );
 }

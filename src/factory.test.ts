@@ -222,6 +222,7 @@ describe("createAggregator", () => {
     });
 
     expect(service.getProviderHealth("my-feed")).toEqual({
+      provenance: "registry-default",
       status: "enabled",
       successRate: 1,
       avgLatency: 0,
@@ -231,6 +232,7 @@ describe("createAggregator", () => {
     await service.getQuote("MSFT");
 
     expect(service.getProviderHealth("my-feed")).toMatchObject({
+      provenance: "observed",
       status: "disabled",
       successRate: 0, // 0% is reported as 0, not as "no data yet"
     });

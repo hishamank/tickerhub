@@ -337,6 +337,7 @@ describe("SmartAggregator", () => {
   it.each([
     ["RATE_LIMIT_EXCEEDED", ProviderErrorCode.RATE_LIMIT_EXCEEDED],
     ["AUTHENTICATION_FAILED", ProviderErrorCode.AUTHENTICATION_FAILED],
+    ["ENTITLEMENT_REQUIRED", ProviderErrorCode.ENTITLEMENT_REQUIRED],
   ])("does not degrade provider health on repeated %s", async (_, code) => {
     const fetchQuote = vi.fn(async () => {
       throw new ProviderError(code, "credential refused");

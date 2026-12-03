@@ -13,6 +13,9 @@ import type {
   HistoricalPrice,
   CompanyProfile,
 } from "../types/index.js";
+import { ProviderError, ProviderErrorCode } from "../types/provider.js";
+import { redactSecrets } from "../utils/redact.js";
+import { entitlementError, httpStatusError } from "./provider-utils.js";
 import type {
   FinnhubQuote,
   FinnhubDividend,
@@ -31,6 +34,45 @@ function clean<T extends Record<string, unknown>>(obj: T): T {
     if (v === undefined || v === null || v === "") delete obj[k];
   }
   return obj;
+}
+
+const authFailed = () =>
+  new ProviderError(
+    ProviderErrorCode.AUTHENTICATION_FAILED,
+    "Finnhub authentication failed - check API key",
+    false,
+  );
+
+const INVALID_TOKEN_TEXT = /invalid (api key|token)/i;
+
+/** Finnhub's `{ "error": "..." }` text, if the body has one. */
+function errorText(body: unknown): string | undefined {
+  const error = (body as { error?: unknown } | null)?.error;
+  return typeof error === "string" && error ? error : undefined;
+}
+
+/** Throw if a 2xx Finnhub body is really an invalid-token error. */
+export function assertValidTokenBody(body: unknown): void {
+  if (INVALID_TOKEN_TEXT.test(errorText(body) ?? "")) throw authFailed();
+}
+
+/**
+ * The error for a non-2xx response. A 403 is a plan denial unless the body says
+ * the token is bad; every other status gets the standard mapping.
+ */
+export async function finnhubHttpError(
+  response: Response,
+  apiKey: string,
+): Promise<ProviderError> {
+  if (response.status !== 403) return httpStatusError("Finnhub", response);
+  // The body is best-effort: it may be empty or not JSON.
+  const reason = errorText(await response.json().catch(() => undefined));
+  if (reason && INVALID_TOKEN_TEXT.test(reason)) return authFailed();
+  return entitlementError(
+    "Finnhub",
+    "this data",
+    reason ? redactSecrets(reason, [apiKey]) : "HTTP 403",
+  );
 }
 
 function isSameDay(a: Date, b: Date): boolean {
@@ -180,7 +222,7 @@ export function mapEarnings(items: FinnhubEarningsItem[]): EarningsData[] {
 
 export function buildRating(
   latest: FinnhubRecommendation,
-  target: FinnhubPriceTarget,
+  target?: FinnhubPriceTarget,
 ): RatingData {
   const totalRatings =
     latest.strongBuy +

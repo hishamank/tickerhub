@@ -95,11 +95,12 @@ timed out has not. The engine tracks this as `QueryResult.answered`:
 | Outcome | `answered` | Cached? |
 |---|---|---|
 | A provider returned data | true | yes |
-| Providers answered, none had data | true | yes — a real, cacheable "no data" |
+| Providers answered, none had data | true | no — returned as is, asked again next time |
 | Every provider was skipped or failed | false | **no** |
 
-An unanswered result is never written to the cache and never replaces a good
-entry. If an older entry exists it is served instead, flagged `stale` with a
+Only data is cached. An answered "no data" is returned without a warning and
+leaves any older entry as it was. An unanswered result is never written either. If
+an older entry exists it is served instead, flagged `stale` with a
 warning; otherwise the empty value is returned with `metadata.warnings`
 explaining which providers were skipped or failed and why. An outage therefore
 cannot be cached as "this symbol has no dividends".
@@ -113,7 +114,7 @@ and each kind affects exactly one scope:
 |---|---|---|---|
 | `no_data` | `SYMBOL_NOT_FOUND`, `INVALID_REQUEST` | the request | counts as an answer; provider stays healthy |
 | `rate_limited` | `RATE_LIMIT_EXCEEDED` | the credential | that key cools down on the provider (`Retry-After`, else 60s) |
-| `unauthorized` | `AUTHENTICATION_FAILED` | the credential, for that data type | that key cools down for that data type (5 min) |
+| `unauthorized` | `AUTHENTICATION_FAILED`, `ENTITLEMENT_REQUIRED` | the credential, for that data type | that key cools down for that data type (5 min) |
 | `unavailable` | network, timeout, 5xx, malformed response | the provider | counts against its circuit breaker |
 
 So a burst of unknown tickers does not open a healthy provider's circuit, and
@@ -159,6 +160,13 @@ before the call is dispatched. Concurrent requests cannot all pass the check
 before any is counted, and a call that fails still spent quota. The tracker
 owns the window arithmetic; the `RateLimitStore` port only holds per-window
 state, so the SQLite adapter makes daily and monthly budgets survive restarts.
+
+One call can send several HTTP requests (Polygon's quote fallback, Finnhub's price
+target, Alpaca's pages). The reservation pays for the first; the executor installs
+a per-call budget (`http/request-budget.ts`) that `HttpClient` claims from for each
+further one. If the quota runs out midway the request is not sent and the attempt
+is reported as `skipped: rate_limited`, with no cooldown, since the provider did
+not throttle the key. A provider that bypasses `HttpClient` costs one unit per call.
 
 ### Stale-while-revalidate with an outage fallback
 

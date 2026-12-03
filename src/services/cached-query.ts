@@ -3,14 +3,16 @@
  *
  * Runs an aggregator query through the SWR cache, translating its
  * `QueryResult` into what the cache needs: who served the data, and whether the
- * result is an answer worth caching or only a placeholder for an outage.
+ * result is data worth caching, a "no data" answer (returned, never stored), or
+ * only a placeholder for an outage.
  */
 
 import type { SwrCache } from "../cache/swr-cache.js";
 import type { OperationName } from "../cache/ttl-config.js";
-import type {
-  ProviderAttempt,
-  QueryResult,
+import {
+  hasData,
+  type ProviderAttempt,
+  type QueryResult,
 } from "../aggregator/provider-query-engine.js";
 import type { LoadResult, SwrOptions } from "../types/cache.js";
 import { SYSTEM_USER, type MarketDataResponse } from "../types/provider.js";
@@ -42,7 +44,11 @@ function unansweredWarning(attempts: readonly ProviderAttempt[]): string {
 
 export function toLoadResult<T>(result: QueryResult<T>): LoadResult<T> {
   if (result.answered) {
-    return { data: result.data, provider: result.provider };
+    return {
+      data: result.data,
+      provider: result.provider,
+      ...(!hasData(result.data) && { skipWrite: true }),
+    };
   }
   return {
     data: result.data,

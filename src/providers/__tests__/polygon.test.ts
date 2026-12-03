@@ -221,7 +221,7 @@ describe("PolygonProvider", () => {
     });
   });
 
-  it("throws an authentication error on HTTP 403", async () => {
+  it("throws an entitlement error on HTTP 403", async () => {
     globalThis.fetch = vi.fn().mockResolvedValue({
       ok: false,
       status: 403,

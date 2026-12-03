@@ -15,6 +15,7 @@
 
 import { ConfigurationError } from "../errors/index.js";
 
+import { describeError } from "../utils/redact.js";
 import { BaseProvider } from "./base-provider.js";
 import { httpStatusError } from "./provider-utils.js";
 import type {
@@ -220,7 +221,9 @@ export class AlpacaProvider extends BaseProvider {
       const response = await this.http.fetch(url, { headers: this.buildHeaders() });
       return response.ok;
     } catch (error) {
-      this.logger.error("Health check failed:", error);
+      this.logger.error("Health check failed", {
+        error: describeError(error, [this.apiKey, this.apiSecret]),
+      });
       return false;
     }
   }
