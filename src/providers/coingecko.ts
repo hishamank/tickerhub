@@ -52,6 +52,7 @@ export class CoinGeckoProvider extends BaseProvider {
   ) {
     super(context);
     this.apiKey = credentials?.api_key ?? null;
+    this.secrets = this.apiKey ? [this.apiKey] : [];
   }
 
   /**
@@ -141,10 +142,12 @@ export class CoinGeckoProvider extends BaseProvider {
         throw error;
       }
 
-      this.logger.error(`Failed to fetch price for ${symbol}:`, error);
+      this.logger.error(`Failed to fetch price for ${symbol}`, {
+        error: this.describeError(error),
+      });
       throw new ProviderError(
         ProviderErrorCode.NETWORK_ERROR,
-        `Network error: ${error instanceof Error ? error.message : String(error)}`,
+        `Network error: ${this.redact(error instanceof Error ? error.message : String(error))}`,
         true,
       );
     }
@@ -217,10 +220,12 @@ export class CoinGeckoProvider extends BaseProvider {
       );
       return results;
     } catch (error) {
-      this.logger.error("Batch quote fetch failed:", error);
+      this.logger.error("Batch quote fetch failed", {
+        error: this.describeError(error),
+      });
       throw new ProviderError(
         ProviderErrorCode.NETWORK_ERROR,
-        `Network error: ${error instanceof Error ? error.message : String(error)}`,
+        `Network error: ${this.redact(error instanceof Error ? error.message : String(error))}`,
         true,
       );
     }
@@ -228,9 +233,15 @@ export class CoinGeckoProvider extends BaseProvider {
 
   /** GET JSON from CoinGecko, mapping non-2xx statuses to ProviderErrors. */
   private async getJson<T>(url: string): Promise<T> {
-    const response = await this.http.fetch(url, { headers: this.buildHeaders() });
-    if (!response.ok) throw httpStatusError("CoinGecko", response);
-    return (await response.json()) as T;
+    try {
+      const response = await this.http.fetch(url, {
+        headers: this.buildHeaders(),
+      });
+      if (!response.ok) throw httpStatusError("CoinGecko", response);
+      return (await response.json()) as T;
+    } catch (error) {
+      return this.handleHttpError(error, "CoinGecko request");
+    }
   }
 
   /** Bound path getter for the extended-capability helpers. */

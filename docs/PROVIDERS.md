@@ -83,6 +83,19 @@ outside it: Finnhub's global **30/sec** burst cap, and Tiingo's **500 unique
 symbols/month**. Both are backstopped at runtime — a provider that answers 429
 is backed off for its `Retry-After` — but neither is predicted in advance.
 
+## Plan denials and degraded data
+
+- **FMP** is called only through `/stable`; the legacy `/api/v3` and `/api/v4`
+  paths answer 403 for newer accounts. A 402/403 raises `ENTITLEMENT_REQUIRED`
+  with FMP's message. An earnings row without `fiscalYear` uses the report date's
+  calendar year, which is wrong for non-calendar fiscal years and for results
+  reported after the fiscal year ends.
+- **Finnhub** price targets are premium. On a 403, or with no quota left for the
+  second request, the free recommendation data is returned without them.
+- **Polygon** snapshots can be outside a plan. On a 403 the quote falls back to
+  `/v2/aggs/ticker/{T}/prev`, labelled `priceBasis: "end_of_day"`. This spends two
+  of the 5 requests/minute. A 401 means a bad key and never falls back.
+
 ## Taxonomy extensions (shipped in v0.2.0)
 
 These data types were added on the strength of broad free coverage. The

@@ -7,7 +7,7 @@
  *
  * The result records which provider served the request and whether any provider
  * actually *answered*. That distinction is what lets the layers above tell "no
- * provider has this data" (a cacheable answer) from "no provider could be
+ * provider has this data" (an answer, returned as is) from "no provider could be
  * reached" (an outage that must not be cached as an empty result).
  */
 

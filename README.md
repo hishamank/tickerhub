@@ -56,7 +56,7 @@ movers, plus the `crypto`/`forex` namespaces) lives on `service`.
 | `warnings` | Present when something degraded — e.g. no provider could answer, or a stale value was served during an outage |
 
 When there is no data, `metadata.warnings` says why: a symbol no provider knows
-returns `data: null` with no warning, while an outage or missing API keys
+returns `data: null` with no warning (and is asked again next time), while an outage or missing API keys
 returns `data: null` plus e.g. `"No provider answered: finnhub (skipped:
 missing_credentials), yahoo-finance (failed: fetch failed)"`.
 
@@ -212,21 +212,27 @@ built-in providers are listed in [`.env.example`](./.env.example).
   while refreshed in the background; concurrent requests for the same key are
   coalesced. An expired entry is kept as an outage fallback and served (flagged
   `stale`, with a warning) if no provider can answer.
-- **Outages are never cached as "no data"** — a result is only cached if some
-  provider actually answered, so a network blip cannot turn into a day of empty
-  dividends.
+- **Empty results are never cached** — neither an outage nor a genuine "no data"
+  answer is stored, so a network blip cannot turn into a day of empty dividends,
+  and neither replaces good cached data. Symbols without data therefore cost
+  provider quota on every call.
 - **Circuit breaker** — applied uniformly to every provider call; trips after
   repeated *provider* failures (network, timeout, 5xx) and recovers via a
   single half-open probe. Unknown symbols, spent quotas, and rejected keys do
   not trip it.
 - **Rate limiting** — per-key quota across minute/hour/day/month windows,
-  reserved before each call so concurrent requests cannot overshoot. A provider
+  reserved before each call so concurrent requests cannot overshoot. A call that
+  sends several HTTP requests is charged for each. A provider
   that still answers 429 is backed off for its `Retry-After`. Use the
   `SqliteRateLimitStore` to make daily/monthly budgets durable across restarts.
 - **Deadlines** — every REST call has a timeout (15s by default,
   `http: { timeoutMs }`), so a hung provider cannot stall the fallback chain.
 - **Cross-provider fallback** — the aggregator tries the next provider when one
   returns nothing or errors.
+- **Plan denials** — data outside your subscription raises `ENTITLEMENT_REQUIRED`
+  (FMP, Finnhub, Polygon), distinct from a bad key. Polygon quotes denied this way
+  fall back to the previous session's close: check `quote.priceBasis ===
+  "end_of_day"` and `asOfDate` before treating a price as live.
 
 Tune it:
 
@@ -250,7 +256,9 @@ const { service, health, healthRepository, close } = createAggregator({
   /* configStore, healthStore, ... */
 });
 
-service.getProviderHealth("finnhub"); // { status, successRate, avgLatency }
+service.getProviderHealth("finnhub");
+// { status, successRate, avgLatency, provenance }
+// provenance: "observed", or "registry-default" while the figures are placeholders
 
 await health.getSystemHealthSummary(); // totals, overall success rate
 await health.getRateLimitStatus("finnhub"); // remaining quota per window

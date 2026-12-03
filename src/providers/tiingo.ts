@@ -58,6 +58,7 @@ export class TiingoProvider extends BaseProvider {
     }
 
     this.apiKey = apiKey;
+    this.secrets = [this.apiKey];
   }
 
   /**
@@ -238,7 +239,9 @@ export class TiingoProvider extends BaseProvider {
       const response = await this.http.fetch(url);
       return response.ok;
     } catch (error) {
-      this.logger.error("Health check failed:", error);
+      this.logger.error("Health check failed", {
+        error: this.describeError(error),
+      });
       return false;
     }
   }

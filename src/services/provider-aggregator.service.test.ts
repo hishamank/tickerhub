@@ -11,8 +11,11 @@ function build(overrides: Partial<SmartAggregator> = {}) {
     fetchQuote: vi.fn(async () =>
       answered<QuoteData | null>(quote(1), "yahoo-finance"),
     ),
-    fetchDividends: vi.fn(async () => answered([])),
+    fetchDividends: vi.fn(async () =>
+      answered([{ exDate: new Date(0), amount: 0.24, currency: "USD" }]),
+    ),
     getProviderHealth: vi.fn(() => ({
+      provenance: "observed" as const,
       status: "enabled" as const,
       successRate: 1,
       avgLatency: 0,
@@ -65,16 +68,16 @@ describe("ProviderAggregatorService", () => {
     expect(aggregator.fetchQuote).toHaveBeenCalledTimes(2);
   });
 
-  it("caches a definitive 'no data' answer", async () => {
+  it("returns a definitive 'no data' answer without caching it", async () => {
     const fetchQuote = vi.fn(async () => answered<QuoteData | null>(null));
     const { service } = build({ fetchQuote } as Partial<SmartAggregator>);
 
     expect((await service.getQuote("ZZZZ")).data).toBeNull();
     const second = await service.getQuote("ZZZZ");
 
-    expect(second.metadata.source).toBe("cache");
-    expect(second.metadata.warnings).toBeUndefined();
-    expect(fetchQuote).toHaveBeenCalledTimes(1);
+    expect(second.metadata.source).toBe("provider");
+    expect(second.metadata.warnings).toBeUndefined(); // an answer, not an outage
+    expect(fetchQuote).toHaveBeenCalledTimes(2);
   });
 
   it("does not cache an outage, and says why there is no data", async () => {

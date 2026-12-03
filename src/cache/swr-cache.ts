@@ -17,6 +17,7 @@
  * an in-flight result while still sharing the cached entry). A load that
  * could not get an answer from any provider (`cacheable: false`) is never
  * written, so an outage cannot overwrite good data or be cached as "no data".
+ * Neither is an answer marked `skipWrite`, but that one is returned as is.
  */
 
 import { silentLogger } from "../logging/index.js";
@@ -256,7 +257,7 @@ export class SwrCache {
     const promise = (async () => {
       try {
         const loaded = await loader();
-        if (loaded.cacheable !== false) {
+        if (loaded.cacheable !== false && !loaded.skipWrite) {
           await this.write(key, loaded, ttl);
         }
         return loaded;

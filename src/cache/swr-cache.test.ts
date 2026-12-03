@@ -238,6 +238,29 @@ describe("SwrCache", () => {
     expect(res.metadata.servedBy).toBe("finnhub");
   });
 
+  it("returns a skipWrite answer but leaves the older entry in place", async () => {
+    let empty = false;
+    const loader = vi.fn(async () =>
+      empty
+        ? { data: [] as number[], skipWrite: true }
+        : { data: [1], provider: "finnhub" },
+    );
+    await swr.load("getDividends", ["AAPL"], loader, OPTS);
+
+    empty = true;
+    const forced = await swr.load("getDividends", ["AAPL"], loader, {
+      ...OPTS,
+      forceRefresh: true,
+    });
+    expect(forced.data).toEqual([]);
+    expect(forced.metadata).toMatchObject({ source: "provider", stale: false });
+    expect(forced.metadata.warnings).toBeUndefined();
+
+    const next = await swr.load("getDividends", ["AAPL"], loader, OPTS);
+    expect(next.data).toEqual([1]);
+    expect(next.metadata.source).toBe("cache");
+  });
+
   it("round-trips Dates through a serializing cache backend", async () => {
     // Redis/SQLite store JSON; without the date codec every Date would come
     // back as a string and break the declared types.

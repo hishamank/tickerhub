@@ -12,7 +12,6 @@
 
 import { ConfigurationError } from "../errors/index.js";
 import { BaseProvider } from "./base-provider.js";
-import { httpStatusError } from "./provider-utils.js";
 import type {
   ProviderContext,
   ProviderDefinition,
@@ -36,6 +35,7 @@ import {
   finnhubIpoCalendar,
   finnhubSearch,
   finnhubInsider,
+  finnhubOptionalPriceTarget,
   type FinnhubGet,
 } from "./finnhub-extra.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
@@ -54,11 +54,12 @@ import type {
   FinnhubNews,
   FinnhubEarningsResponse,
   FinnhubRecommendation,
-  FinnhubPriceTarget,
   FinnhubCandles,
   FinnhubProfile,
 } from "./finnhub-types.js";
 import {
+  assertValidTokenBody,
+  finnhubHttpError,
   mapQuote,
   mapDividends,
   detectEvents,
@@ -81,10 +82,8 @@ export class FinnhubProvider extends BaseProvider {
   private apiKey: string;
 
   /** Bound, generic HTTP getter handed to the extended-capability helpers. */
-  private readonly getter: FinnhubGet = <T,>(
-    path: string,
-    params: Record<string, string | number>,
-  ): Promise<T> => this.get<T>(path, params);
+  private readonly getter: FinnhubGet = (path, params) =>
+    this.get(path, params);
 
   constructor(
     credentials: ProviderCredentials | null,
@@ -96,11 +95,12 @@ export class FinnhubProvider extends BaseProvider {
       throw new ConfigurationError("Finnhub API key is required");
     }
     this.apiKey = apiKey;
+    this.secrets = [this.apiKey];
   }
 
   /**
-   * GET a Finnhub endpoint and parse JSON. A non-2xx response throws the
-   * standard error for its status (429 → rate limited, 401/403 → auth, …).
+   * GET a Finnhub endpoint and parse JSON. A non-2xx response, or a 2xx body
+   * reporting an invalid token, throws a typed error.
    */
   private async get<T>(
     path: string,
@@ -109,11 +109,18 @@ export class FinnhubProvider extends BaseProvider {
     const qs = new URLSearchParams(
       Object.entries(params).map(([k, v]): [string, string] => [k, String(v)]),
     ).toString();
-    const response = await this.http.fetch(`${FINNHUB_BASE_URL}${path}?${qs}`, {
-      headers: { "X-Finnhub-Token": this.apiKey },
-    });
-    if (!response.ok) throw httpStatusError("Finnhub", response);
-    return (await response.json()) as T;
+    try {
+      const response = await this.http.fetch(
+        `${FINNHUB_BASE_URL}${path}?${qs}`,
+        { headers: { "X-Finnhub-Token": this.apiKey } },
+      );
+      if (!response.ok) throw await finnhubHttpError(response, this.apiKey);
+      const body: unknown = await response.json();
+      assertValidTokenBody(body);
+      return body as T;
+    } catch (error) {
+      return this.handleHttpError(error, `Finnhub ${path}`);
+    }
   }
 
   async fetchQuote(symbol: string): Promise<QuoteData> {
@@ -242,10 +249,7 @@ export class FinnhubProvider extends BaseProvider {
         );
       }
 
-      const target = await this.get<FinnhubPriceTarget>(
-        "/stock/price-target",
-        { symbol: symbolUpper },
-      );
+      const target = await finnhubOptionalPriceTarget(this.getter, symbolUpper);
       return validateData(
         RatingDataSchema,
         buildRating(latest, target),
@@ -318,7 +322,9 @@ export class FinnhubProvider extends BaseProvider {
       await this.get<FinnhubQuote>("/quote", { symbol: "AAPL" });
       return true;
     } catch (error) {
-      this.logger.error("Health check failed:", error);
+      this.logger.error("Health check failed", {
+        error: this.describeError(error),
+      });
       return false;
     }
   }

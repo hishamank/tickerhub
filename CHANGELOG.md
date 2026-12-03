@@ -4,6 +4,48 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **FMP uses the `/stable` API only.** Every legacy `/api/v3` and `/api/v4` call
+  moved to its stable endpoint, as FMP has retired the legacy paths for newer
+  accounts. Ratings come from `ratings-snapshot`, so `consensus` derives from
+  FMP's 1–5 score or letter grade and `targetPrice` is no longer set. Earnings
+  report `fiscalQuarter: "Unknown"` when the payload has no quarter, and
+  `fiscalYear` approximates from the report date when it has none.
+- **Empty answers are no longer cached.** A definitive "no data" (`null` or `[]`)
+  is returned without being stored, so the next call asks the providers again. It
+  never overwrites a good cached entry. `LoadResult` gains `skipWrite` for this;
+  `SwrCache.get` still caches whatever its fetcher resolves to.
+- **Plan denials have their own code.** `ProviderErrorCode.ENTITLEMENT_REQUIRED`
+  (non-retryable) covers FMP 402/403, Finnhub 403 and Polygon 403, which were
+  `AUTHENTICATION_FAILED` (FMP 402 counted as an outage). It is classified as
+  `unauthorized`, so the key cools down for that data type only. A 403 whose body
+  reports an invalid key is still `AUTHENTICATION_FAILED`.
+- **Quota follows real HTTP requests.** The reservation made before a call pays
+  for its first request; every further request sent through `HttpClient` is
+  charged too, and one the quota cannot cover is never sent.
+- `getProviderHealth` adds `provenance`: `observed`, or `registry-default` when
+  the figures are placeholders because nothing was recorded in this process.
+
+### Added
+
+- Polygon quotes fall back to the previous session's bar when the plan excludes
+  snapshots. These are end-of-day data, labelled with `priceBasis: "end_of_day"`,
+  `asOfDate` and `fallbackSource`, and carry no previous-close or change figures.
+
+### Fixed
+
+- Finnhub ratings keep the free recommendation data when the premium price target
+  is denied by plan, or when no quota is left to ask for it.
+- Finnhub reports an invalid token inside a 200 response as
+  `AUTHENTICATION_FAILED`.
+- API keys are redacted from provider error messages, response warnings, health
+  records and health-check logs, including keys an upstream echoes back.
+- Twelve Data historical prices are returned oldest-first.
+- Polygon volumes are rounded to whole shares.
+
 ## [0.3.0] - 2026-11-29
 
 An architecture pass. The service API (`createAggregator`, every

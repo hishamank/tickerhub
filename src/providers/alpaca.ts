@@ -75,6 +75,7 @@ export class AlpacaProvider extends BaseProvider {
     }
 
     this.apiKey = apiKey;
+    this.secrets = [apiKey, apiSecret];
     this.apiSecret = apiSecret;
   }
 
@@ -220,7 +221,9 @@ export class AlpacaProvider extends BaseProvider {
       const response = await this.http.fetch(url, { headers: this.buildHeaders() });
       return response.ok;
     } catch (error) {
-      this.logger.error("Health check failed:", error);
+      this.logger.error("Health check failed", {
+        error: this.describeError(error),
+      });
       return false;
     }
   }

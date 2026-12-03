@@ -332,7 +332,9 @@ export class YahooFinanceProvider extends BaseProvider {
       await this.sdk(this.client.quote("AAPL"), "healthCheck");
       return true;
     } catch (error) {
-      this.logger.error("Health check failed:", error);
+      this.logger.error("Health check failed", {
+        error: this.describeError(error),
+      });
       return false;
     }
   }

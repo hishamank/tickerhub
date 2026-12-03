@@ -2,15 +2,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { FMPProvider } from "../fmp.js";
 import { ProviderError, ProviderErrorCode } from "../../types/provider.js";
 
-/** A 403 (bad key or plan-gated endpoint) is a refusal, never an empty answer. */
-async function expectAuthFailed(call: Promise<unknown>): Promise<void> {
+/** A 403 is a refusal (here: a plan denial), never an empty answer. */
+async function expectEntitlementDenied(call: Promise<unknown>): Promise<void> {
   const error: unknown = await call.then(
     () => undefined,
     (e: unknown) => e,
   );
   expect(error).toBeInstanceOf(ProviderError);
   expect((error as ProviderError).code).toBe(
-    ProviderErrorCode.AUTHENTICATION_FAILED,
+    ProviderErrorCode.ENTITLEMENT_REQUIRED,
   );
 }
 
@@ -41,14 +41,14 @@ describe("FMPProvider", () => {
   });
 
   describe("fetchQuote", () => {
-    it("should throw AUTHENTICATION_FAILED on 403 response", async () => {
+    it("should throw ENTITLEMENT_REQUIRED on 403 response", async () => {
       fetchMock.mockResolvedValue({
         ok: false,
         status: 403,
       });
 
       provider = new FMPProvider({ api_key: "test-api-key" });
-      await expectAuthFailed(provider.fetchQuote("AAPL"));
+      await expectEntitlementDenied(provider.fetchQuote("AAPL"));
       expect(fetchMock).toHaveBeenCalled();
     });
 
@@ -76,38 +76,38 @@ describe("FMPProvider", () => {
   });
 
   describe("fetchDividends", () => {
-    it("should throw AUTHENTICATION_FAILED on 403 response", async () => {
+    it("should throw ENTITLEMENT_REQUIRED on 403 response", async () => {
       fetchMock.mockResolvedValue({
         ok: false,
         status: 403,
       });
 
       provider = new FMPProvider({ api_key: "test-api-key" });
-      await expectAuthFailed(provider.fetchDividends("AAPL"));
+      await expectEntitlementDenied(provider.fetchDividends("AAPL"));
     });
   });
 
   describe("fetchEarnings", () => {
-    it("should throw AUTHENTICATION_FAILED on 403 response", async () => {
+    it("should throw ENTITLEMENT_REQUIRED on 403 response", async () => {
       fetchMock.mockResolvedValue({
         ok: false,
         status: 403,
       });
 
       provider = new FMPProvider({ api_key: "test-api-key" });
-      await expectAuthFailed(provider.fetchEarnings("AAPL"));
+      await expectEntitlementDenied(provider.fetchEarnings("AAPL"));
     });
   });
 
   describe("fetchRatings", () => {
-    it("should throw AUTHENTICATION_FAILED on 403 response", async () => {
+    it("should throw ENTITLEMENT_REQUIRED on 403 response", async () => {
       fetchMock.mockResolvedValue({
         ok: false,
         status: 403,
       });
 
       provider = new FMPProvider({ api_key: "test-api-key" });
-      await expectAuthFailed(provider.fetchRatings("AAPL"));
+      await expectEntitlementDenied(provider.fetchRatings("AAPL"));
     });
 
     it("should return null when no ratings data available", async () => {
@@ -124,14 +124,14 @@ describe("FMPProvider", () => {
   });
 
   describe("fetchHistoricalPrices", () => {
-    it("should throw AUTHENTICATION_FAILED on 403 response", async () => {
+    it("should throw ENTITLEMENT_REQUIRED on 403 response", async () => {
       fetchMock.mockResolvedValue({
         ok: false,
         status: 403,
       });
 
       provider = new FMPProvider({ api_key: "test-api-key" });
-      await expectAuthFailed(
+      await expectEntitlementDenied(
         provider.fetchHistoricalPrices(
           "AAPL",
           new Date("2024-01-01"),
@@ -177,10 +177,10 @@ describe("FMPProvider", () => {
       expect(profile?.address).toBe("One Apple Park Way, Cupertino, CA");
     });
 
-    it("throws AUTHENTICATION_FAILED on a 403 response", async () => {
+    it("throws ENTITLEMENT_REQUIRED on a 403 response", async () => {
       fetchMock.mockResolvedValue({ ok: false, status: 403 });
       provider = new FMPProvider({ api_key: "test-api-key" });
-      await expectAuthFailed(provider.fetchProfile!("AAPL"));
+      await expectEntitlementDenied(provider.fetchProfile!("AAPL"));
     });
   });
 
@@ -192,10 +192,10 @@ describe("FMPProvider", () => {
       ["fetchInsiderTransactions", (p: FMPProvider) => p.fetchInsiderTransactions("AAPL")],
       ["fetchMarketMovers", (p: FMPProvider) => p.fetchMarketMovers("gainers")],
       ["fetchForexRate", (p: FMPProvider) => p.fetchForexRate("EUR", "USD")],
-    ])("%s throws AUTHENTICATION_FAILED", async (_name, call) => {
+    ])("%s throws ENTITLEMENT_REQUIRED", async (_name, call) => {
       fetchMock.mockResolvedValue({ ok: false, status: 403 });
       provider = new FMPProvider({ api_key: "test-api-key" });
-      await expectAuthFailed(call(provider));
+      await expectEntitlementDenied(call(provider));
     });
   });
 

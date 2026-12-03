@@ -80,6 +80,12 @@ export interface LoadResult<T> {
    * replaces a usable cached entry. Default: true.
    */
   cacheable?: boolean;
+  /**
+   * True for an answer that should be returned but not stored (a definitive "no
+   * data"). Unlike `cacheable: false` the caller gets this result even when an
+   * older entry exists; that entry is left as it is. Default: false.
+   */
+  skipWrite?: boolean;
   /** Notes surfaced to the caller in `metadata.warnings`. */
   warnings?: string[];
 }

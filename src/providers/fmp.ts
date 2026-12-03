@@ -5,9 +5,10 @@
  * Requires API key.
  *
  * Thin HTTP/orchestration layer: response shapes live in `fmp-types.ts` and
- * pure transforms + status handling in `fmp-mappers.ts`. A 403 (bad key or
- * plan-gated endpoint) throws `AUTHENTICATION_FAILED`, so the aggregator cools
- * the key down for that data type and falls back to other providers.
+ * pure transforms + error handling in `fmp-mappers.ts`. Only the `/stable` API
+ * is used: FMP has retired the legacy v3/v4 paths for newer accounts. A plan
+ * denial throws `ENTITLEMENT_REQUIRED`, so the aggregator cools the key down for
+ * that data type and falls back to other providers.
  */
 
 import { ConfigurationError } from "../errors/index.js";
@@ -38,7 +39,7 @@ import {
   fmpInsider,
   fmpMovers,
   fmpForexRate,
-  type FmpApi,
+  type FmpGet,
 } from "./fmp-extra.js";
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
 import {
@@ -51,14 +52,14 @@ import {
 } from "../types/validation.js";
 import type {
   FMPQuoteResponse,
-  FMPDividendHistory,
+  FMPDividend,
   FMPEarningsItem,
   FMPRating,
-  FMPHistoricalResponse,
+  FMPHistoricalItem,
   FMPProfile,
 } from "./fmp-types.js";
 import {
-  assertFmpOk,
+  parseFmpRows,
   mapQuote,
   mapDividends,
   mapEarnings,
@@ -67,20 +68,31 @@ import {
   mapFmpProfile,
 } from "./fmp-mappers.js";
 
-
 export class FMPProvider extends BaseProvider {
   readonly name = "fmp";
 
   private apiKey: string;
-  private baseUrl = "https://financialmodelingprep.com/api/v3";
   private host = "https://financialmodelingprep.com";
 
-  /** Bound API handle for the extended-capability helpers (appends the key). */
-  private readonly api: FmpApi = {
-    get: (apiPath) =>
-      this.http.fetch(
-        `${this.host}${apiPath}${apiPath.includes("?") ? "&" : "?"}apikey=${this.apiKey}`,
-      ),
+  /** Bound fetcher: appends the API key and returns parsed rows or throws. */
+  private readonly getRows: FmpGet = async <T,>(
+    apiPath: string,
+    label: string,
+    target: string,
+  ): Promise<T[]> => {
+    try {
+      const separator = apiPath.includes("?") ? "&" : "?";
+      const response = await this.http.fetch(
+        `${this.host}${apiPath}${separator}apikey=${this.apiKey}`,
+      );
+      return await parseFmpRows<T>(response, {
+        label,
+        target,
+        apiKey: this.apiKey,
+      });
+    } catch (error) {
+      return this.handleHttpError(error, `FMP ${label}`);
+    }
   };
 
   constructor(
@@ -93,33 +105,18 @@ export class FMPProvider extends BaseProvider {
       throw new ConfigurationError("FMP API key is required");
     }
     this.apiKey = apiKey;
+    this.secrets = [this.apiKey];
   }
 
   async fetchQuote(symbol: string): Promise<QuoteData | null> {
     this.validateSymbol(symbol);
     try {
       const normalizedSymbol = symbol.toUpperCase();
-      const response = await this.http.fetch(
-        `${this.baseUrl}/quote/${normalizedSymbol}?apikey=${this.apiKey}`,
+      const data = await this.getRows<FMPQuoteResponse>(
+        `/stable/quote?symbol=${encodeURIComponent(normalizedSymbol)}`,
+        "quote",
+        symbol,
       );
-      assertFmpOk(response, normalizedSymbol);
-
-      const data = (await response.json()) as
-        | FMPQuoteResponse[]
-        | { "Error Message"?: string };
-
-      if (!Array.isArray(data)) {
-        const isErrorMessage = "Error Message" in data && !!data["Error Message"];
-        throw new ProviderError(
-          isErrorMessage
-            ? ProviderErrorCode.SYMBOL_NOT_FOUND
-            : ProviderErrorCode.PROVIDER_ERROR,
-          isErrorMessage
-            ? `Symbol ${normalizedSymbol} not found`
-            : "Invalid response from FMP API",
-          !isErrorMessage,
-        );
-      }
 
       const quote = data[0];
       if (!quote) {
@@ -147,15 +144,13 @@ export class FMPProvider extends BaseProvider {
     this.validateSymbol(symbol);
     try {
       const normalizedSymbol = symbol.toUpperCase();
-      const response = await this.http.fetch(
-        `${this.baseUrl}/historical-price-full/stock_dividend/${normalizedSymbol}?apikey=${this.apiKey}`,
+      const data = await this.getRows<FMPDividend>(
+        `/stable/dividends?symbol=${encodeURIComponent(normalizedSymbol)}`,
+        "dividends",
+        symbol,
       );
-      assertFmpOk(response, normalizedSymbol);
 
-      const data = (await response.json()) as FMPDividendHistory;
-      if (!data.historical || !Array.isArray(data.historical)) return [];
-
-      return mapDividends(data.historical, startDate, endDate).map((div) =>
+      return mapDividends(data, startDate, endDate).map((div) =>
         validateData(DividendDataSchema, div, `FMP dividend for ${symbol}`),
       );
     } catch (error) {
@@ -167,13 +162,12 @@ export class FMPProvider extends BaseProvider {
     this.validateSymbol(symbol);
     try {
       const normalizedSymbol = symbol.toUpperCase();
-      const response = await this.http.fetch(
-        `${this.baseUrl}/earnings-calendar/${normalizedSymbol}?apikey=${this.apiKey}`,
+      const data = await this.getRows<FMPEarningsItem>(
+        `/stable/earnings?symbol=${encodeURIComponent(normalizedSymbol)}`,
+        "earnings",
+        symbol,
       );
-      assertFmpOk(response, normalizedSymbol);
-
-      const data = (await response.json()) as FMPEarningsItem[];
-      if (!Array.isArray(data) || data.length === 0) return [];
+      if (data.length === 0) return [];
 
       return mapEarnings(data).map((earning) =>
         validateData(EarningsDataSchema, earning, `FMP earnings for ${symbol}`),
@@ -187,20 +181,18 @@ export class FMPProvider extends BaseProvider {
     this.validateSymbol(symbol);
     try {
       const normalizedSymbol = symbol.toUpperCase();
-      const response = await this.http.fetch(
-        `${this.baseUrl}/rating/${normalizedSymbol}?apikey=${this.apiKey}`,
+      const data = await this.getRows<FMPRating>(
+        `/stable/ratings-snapshot?symbol=${encodeURIComponent(normalizedSymbol)}`,
+        "ratings",
+        symbol,
       );
-      assertFmpOk(response, normalizedSymbol);
-
-      const data = (await response.json()) as FMPRating[];
-      const latest = data?.[0];
-      if (!Array.isArray(data) || !latest) return null;
+      const latest = data[0];
+      if (!latest) return null;
 
       return validateData(
         RatingDataSchema,
         {
-          consensus: mapRatingToConsensus(latest.rating),
-          targetPrice: latest.ratingTargetPrice ?? undefined,
+          consensus: mapRatingToConsensus(latest),
           numberOfAnalysts: 1, // FMP doesn't provide a count
         },
         `FMP ratings for ${symbol}`,
@@ -220,14 +212,12 @@ export class FMPProvider extends BaseProvider {
       const normalizedSymbol = symbol.toUpperCase();
       const from = startDate.toISOString().split("T")[0];
       const to = endDate.toISOString().split("T")[0];
-      const response = await this.http.fetch(
-        `${this.baseUrl}/historical-price-full/${normalizedSymbol}?from=${from}&to=${to}&apikey=${this.apiKey}`,
+      const data = await this.getRows<FMPHistoricalItem>(
+        `/stable/historical-price-eod/full?symbol=${encodeURIComponent(normalizedSymbol)}&from=${from}&to=${to}`,
+        "historical prices",
+        symbol,
       );
-      assertFmpOk(response, normalizedSymbol);
-
-      const data = (await response.json()) as FMPHistoricalResponse;
-      if (!data.historical || !Array.isArray(data.historical)) return [];
-      return mapHistorical(data.historical);
+      return mapHistorical(data);
     } catch (error) {
       return this.handleHttpError(error, `fetchHistoricalPrices(${symbol})`);
     }
@@ -237,13 +227,12 @@ export class FMPProvider extends BaseProvider {
     this.validateSymbol(symbol);
     try {
       const normalizedSymbol = symbol.toUpperCase();
-      const response = await this.http.fetch(
-        `${this.baseUrl}/profile/${normalizedSymbol}?apikey=${this.apiKey}`,
+      const data = await this.getRows<FMPProfile>(
+        `/stable/profile?symbol=${encodeURIComponent(normalizedSymbol)}`,
+        "profile",
+        symbol,
       );
-      assertFmpOk(response, normalizedSymbol);
-
-      const data = (await response.json()) as FMPProfile[];
-      const profile = Array.isArray(data) ? data[0] : undefined;
+      const profile = data[0];
       if (!profile) return null;
 
       return validateData(
@@ -258,36 +247,36 @@ export class FMPProvider extends BaseProvider {
 
   fetchNews(symbol: string): Promise<NewsArticle[]> {
     this.validateSymbol(symbol);
-    return fmpNews(this.api, symbol);
+    return fmpNews(this.getRows, symbol);
   }
 
   fetchIpoCalendar(): Promise<IpoEvent[]> {
-    return fmpIpoCalendar(this.api);
+    return fmpIpoCalendar(this.getRows);
   }
 
   searchSymbols(query: string): Promise<SymbolSearchResult[]> {
-    return fmpSearch(this.api, query);
+    return fmpSearch(this.getRows, query);
   }
 
   fetchInsiderTransactions(symbol: string): Promise<InsiderTransaction[]> {
     this.validateSymbol(symbol);
-    return fmpInsider(this.api, symbol);
+    return fmpInsider(this.getRows, symbol);
   }
 
   fetchMarketMovers(
     direction: "gainers" | "losers" | "actives",
   ): Promise<MarketMover[]> {
-    return fmpMovers(this.api, direction);
+    return fmpMovers(this.getRows, direction);
   }
 
   fetchForexRate(from: string, to: string): Promise<ForexRate | null> {
-    return fmpForexRate(this.api, from, to);
+    return fmpForexRate(this.getRows, from, to);
   }
 
   override async healthCheck(): Promise<boolean> {
     try {
       const response = await this.http.fetch(
-        `${this.baseUrl}/quote/AAPL?apikey=${this.apiKey}`,
+        `${this.host}/stable/quote?symbol=AAPL&apikey=${this.apiKey}`,
       );
       if (response.status === 403) {
         this.logger.warn(
@@ -297,7 +286,9 @@ export class FMPProvider extends BaseProvider {
       }
       return response.ok;
     } catch (error) {
-      this.logger.error("Health check failed:", error);
+      this.logger.error("Health check failed", {
+        error: this.describeError(error),
+      });
       return false;
     }
   }

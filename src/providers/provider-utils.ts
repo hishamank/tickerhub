@@ -5,6 +5,7 @@
  */
 
 import { ProviderError, ProviderErrorCode } from "../types/provider.js";
+import { redactSecrets } from "../utils/redact.js";
 
 /**
  * Basic symbol-format validation. Throws ProviderError on invalid input.
@@ -119,8 +120,28 @@ export function httpStatusError(
 const NETWORK_FAILURE =
   /ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|UND_ERR_SOCKET/;
 
-/** Convert an HTTP/network error into a ProviderError. Never returns. */
-export function handleHttpError(error: unknown, context: string): never {
+/** A refusal because the key's plan does not include the requested data. */
+export function entitlementError(
+  provider: string,
+  subject: string,
+  detail: string,
+): ProviderError {
+  return new ProviderError(
+    ProviderErrorCode.ENTITLEMENT_REQUIRED,
+    `${provider} plan does not include ${subject}: ${detail}`,
+    false,
+  );
+}
+
+/**
+ * Convert an HTTP/network error into a ProviderError. Never returns. Key-bearing
+ * query parameters and any literal `secrets` are redacted from the message.
+ */
+export function handleHttpError(
+  error: unknown,
+  context: string,
+  secrets: readonly string[] = [],
+): never {
   if (error instanceof ProviderError) {
     throw error;
   }
@@ -128,25 +149,26 @@ export function handleHttpError(error: unknown, context: string): never {
   if (error instanceof Error) {
     // `fetch` reports the real cause (e.g. ECONNREFUSED) on `error.cause`.
     const cause = (error as { cause?: { code?: unknown } }).cause;
+    const message = redactSecrets(error.message, secrets);
     const detail = `${error.message} ${typeof cause?.code === "string" ? cause.code : ""}`;
 
     if (NETWORK_FAILURE.test(detail)) {
       throw new ProviderError(
         ProviderErrorCode.NETWORK_ERROR,
-        `Network error in ${context}: ${error.message}`,
+        `Network error in ${context}: ${message}`,
         true,
       );
     }
     if (error.name === "TimeoutError" || /timeout/i.test(detail)) {
       throw new ProviderError(
         ProviderErrorCode.TIMEOUT,
-        `Timeout in ${context}: ${error.message}`,
+        `Timeout in ${context}: ${message}`,
         true,
       );
     }
     throw new ProviderError(
       ProviderErrorCode.PROVIDER_ERROR,
-      `Error in ${context}: ${error.message}`,
+      `Error in ${context}: ${message}`,
       true,
     );
   }

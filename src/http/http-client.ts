@@ -2,12 +2,14 @@
  * HttpClient — the single outbound-HTTP seam for REST providers.
  *
  * Every provider request goes through here so that it carries a deadline: a
- * hung upstream must not stall the fallback chain behind it. The transport is
+ * hung upstream must not stall the fallback chain behind it. Each request also
+ * claims from the current call's quota (see `request-budget.ts`). The transport is
  * injectable (tests, proxies, instrumentation) and otherwise resolves the
  * global `fetch` at call time.
  */
 
 import { ProviderError, ProviderErrorCode } from "../errors/provider-error.js";
+import { claimRequest } from "./request-budget.js";
 
 export const DEFAULT_HTTP_TIMEOUT_MS = 15_000;
 
@@ -45,6 +47,7 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
   return {
     timeoutMs,
     async fetch(url, init) {
+      claimRequest();
       const transport = options.fetch ?? globalThis.fetch;
       const signal = init?.signal ?? AbortSignal.timeout(timeoutMs);
       try {

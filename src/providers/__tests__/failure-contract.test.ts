@@ -2,13 +2,14 @@
  * The failure contract, checked against the real providers.
  *
  * The aggregation core routes on how a failure is *classified*
- * (`classifyProviderFailure`): a "no data" answer is cacheable, a throttled or
+ * (`classifyProviderFailure`): "no data" counts as an answer, a throttled or
  * refused key cools down, and only real unavailability counts against the
  * circuit breaker. That is only as good as the codes the providers actually
  * emit — so this suite drives every REST provider with each failure and pins
  * the classification the core will see.
  */
 
+import { inspect } from "node:util";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { BUILTIN_PROVIDER_DEFINITIONS } from "../catalog.js";
 import { classifyProviderFailure } from "../../errors/provider-error.js";
@@ -96,7 +97,7 @@ describe("provider failure contract", () => {
 
     it("HTTP 403 → unauthorized (a refusal, never a cacheable empty answer)", async () => {
       // Bad key or plan-gated endpoint: the key cools down for that data type
-      // and the core falls back. Degrading it to "no data" would cache an
+      // and the core falls back. Degrading it to "no data" would report an
       // authoritative empty result and skip stale-if-error.
       respondWith(403);
       expect(await classify(name)).toBe("unauthorized");
@@ -151,5 +152,83 @@ describe("provider failure contract", () => {
         }
       }
     }
+  });
+
+  it.each(["finnhub", "fmp", "polygon"])(
+    "%s redacts a bare key its refusal echoes back",
+    async (name) => {
+      const echo = "Subscription missing for credential SECRET-KEY-VALUE";
+      respondWith(403, { error: echo, "Error Message": echo });
+      const provider = REST_PROVIDERS.find((d) => d.name === name)!.create(
+        { api_key: "SECRET-KEY-VALUE" },
+        {
+          logger: { debug() {}, info() {}, warn() {}, error() {} },
+          http: { fetch: (url, init) => fetch(url, init) },
+        },
+      );
+      const error = await provider.fetchDividends!("AAPL").catch((e: Error) => e);
+      expect(error).toMatchObject({ code: "ENTITLEMENT_REQUIRED" });
+      expect((error as Error).message).not.toContain("SECRET-KEY-VALUE");
+    },
+  );
+
+  // One ordinary key and one short one: length must not matter.
+  const leakCases = names.flatMap((name) =>
+    ["SYNTHETIC-KEY-1", "kEy9"].map((key) => [name, key] as const),
+  );
+
+  describe.each(leakCases)("%s keeps the key %s to itself", (name, key) => {
+    const credentials = { api_key: key, api_secret: "SYNTHETIC-SECRET-2" };
+    const leak = new RegExp(`${key}|SYNTHETIC-SECRET-2`);
+    // Only Alpaca uses (and so can be echoed) the secret.
+    const echo = `Invalid key ${key}${name === "alpaca" ? " SYNTHETIC-SECRET-2" : ""}`;
+
+    async function run(): Promise<{ text: string; calls: number }> {
+      const logged: unknown[] = [];
+      const log = (...args: unknown[]) => void logged.push(args);
+      const provider = REST_PROVIDERS.find((d) => d.name === name)!.create(
+        credentials,
+        {
+          logger: { debug: log, info: log, warn: log, error: log },
+          http: { fetch: (url, init) => fetch(url, init) },
+        },
+      );
+      const errors: unknown[] = [];
+      const collect = (e: unknown) => void errors.push(e);
+      await PRIMARY_CALL[name]!(provider).catch(collect);
+      await provider.fetchQuote("BTC").catch(collect);
+      await provider.fetchHistoricalPrices?.("AAPL", new Date(0), new Date()).catch(collect);
+      await provider.fetchCryptoMarkets?.().catch(collect);
+      await provider.healthCheck?.().catch(collect);
+      const text = inspect([logged, errors], { depth: 12, showHidden: true });
+      return { text, calls: vi.mocked(fetch).mock.calls.length };
+    }
+
+    it("when the transport error echoes them", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          throw new Error(`request refused: ${echo}`);
+        }),
+      );
+      const { text, calls } = await run();
+      expect(calls).toBeGreaterThan(0);
+      expect(text).not.toMatch(leak);
+    });
+
+    it.each([200, 403])("when a %i error body echoes them", async (status) => {
+      respondWith(status, {
+        status: "error",
+        code: 401,
+        message: echo,
+        error: name === "marketstack" ? { message: echo } : echo,
+        "Error Message": echo,
+        Note: echo,
+        Information: echo,
+      });
+      const { text, calls } = await run();
+      expect(calls).toBeGreaterThan(0);
+      expect(text).not.toMatch(leak);
+    });
   });
 });

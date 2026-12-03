@@ -48,6 +48,7 @@ export class TwelveDataProvider extends BaseProvider {
     }
 
     this.apiKey = apiKey;
+    this.secrets = [this.apiKey];
   }
 
   protected override validateSymbol(symbol: string): void {
@@ -73,7 +74,7 @@ export class TwelveDataProvider extends BaseProvider {
         | TwelveDataErrorResponse;
 
       if ("status" in data && data.status === "error") {
-        handleApiError(data as TwelveDataErrorResponse, symbol, this.logger);
+        this.rejectPayload(data as TwelveDataErrorResponse, symbol);
       }
 
       const quote = data as TwelveDataQuoteResponse;
@@ -133,31 +134,46 @@ export class TwelveDataProvider extends BaseProvider {
       const data = (await response.json()) as TwelveDataTimeSeriesResponse;
 
       if (data.status === "error") {
-        handleApiError(
-          { code: data.code ?? 400, message: data.message ?? "Unknown error", status: "error" },
-          symbol,
-          this.logger,
-        );
+        this.rejectPayload(data, symbol);
       }
 
       if (!data.values || !Array.isArray(data.values) || data.values.length === 0) {
         return [];
       }
 
-      return data.values.map((item) => ({
-        date: item.datetime,
-        open: parseFloat(item.open),
-        high: parseFloat(item.high),
-        low: parseFloat(item.low),
-        close: parseFloat(item.close),
-        volume: parseInt(item.volume, 10) || undefined,
-      }));
+      // Twelve Data answers newest-first; the domain contract is oldest-first.
+      return data.values
+        .map((item) => ({
+          date: item.datetime,
+          open: parseFloat(item.open),
+          high: parseFloat(item.high),
+          low: parseFloat(item.low),
+          close: parseFloat(item.close),
+          volume: parseInt(item.volume, 10) || undefined,
+        }))
+        .sort((a, b) => a.date.localeCompare(b.date));
     } catch (error) {
       if (error instanceof ProviderError) {
         throw error;
       }
       return this.handleHttpError(error, `fetchHistoricalPrices(${symbol})`);
     }
+  }
+
+  /** Raise the typed error for a failure reported inside a 200 response. */
+  private rejectPayload(
+    data: Partial<TwelveDataErrorResponse>,
+    symbol: string,
+  ): never {
+    handleApiError(
+      {
+        code: data.code ?? 400,
+        message: this.redact(data.message ?? "Unknown error"),
+        status: "error",
+      },
+      symbol,
+      this.logger,
+    );
   }
 
   override async healthCheck(): Promise<boolean> {
@@ -175,7 +191,9 @@ export class TwelveDataProvider extends BaseProvider {
 
       return true;
     } catch (error) {
-      this.logger.error("Health check failed:", error);
+      this.logger.error("Health check failed", {
+        error: this.describeError(error),
+      });
       return false;
     }
   }

@@ -7,7 +7,8 @@
  *  2. the provider's circuit breaker — an open circuit is skipped outright;
  *  3. the rate limiter — budget is reserved before the call, so every dispatched
  *     request counts whether it succeeds or not, and concurrent requests cannot
- *     overshoot the quota;
+ *     overshoot the quota. The reservation pays for the call's first HTTP
+ *     request; each further one is charged as it is sent;
  *  4. the call itself, timed and recorded into the health monitor (failures
  *     only when they are provider-scoped — see below).
  *
@@ -27,6 +28,11 @@ import {
   ProviderError,
   classifyProviderFailure,
 } from "../errors/provider-error.js";
+import {
+  RequestBudgetExhaustedError,
+  withRequestBudget,
+} from "../http/request-budget.js";
+import { redactSecrets } from "../utils/redact.js";
 import { silentLogger } from "../logging/index.js";
 import type { Logger } from "../ports/logger.js";
 import type { ProviderCredentials } from "../ports/credential-provider.js";
@@ -48,7 +54,7 @@ export type ExecutionOutcome<T> =
   | { kind: "ok"; value: T; latencyMs: number }
   /** The provider answered that it has nothing for this request. */
   | { kind: "no_data"; reason: string }
-  /** The provider was not called. */
+  /** The provider was not called, or the quota ran out partway through. */
   | { kind: "skipped"; reason: "circuit_open" | CooldownReason }
   /** The provider was called and could not answer. */
   | { kind: "failed"; reason: string };
@@ -61,6 +67,11 @@ export interface CircuitBreakerSettings {
 }
 
 export interface ProviderHealthSummary {
+  /**
+   * `observed` when the figures come from real attempts in this process;
+   * `registry-default` when there are none yet and they are placeholders.
+   */
+  provenance: "observed" | "registry-default";
   status: ProviderStatus;
   /** Success rate over the recent window (0.0–1.0); 1.0 before any request. */
   successRate: number;
@@ -85,8 +96,15 @@ const RATE_LIMIT_COOLDOWN_SECONDS = 60;
 /** Back-off before re-trying a credential on a data type the provider refused. */
 const UNAUTHORIZED_COOLDOWN_SECONDS = 5 * 60;
 
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
+/** The error's message with the call's own credentials redacted. */
+const errorMessage = (
+  error: unknown,
+  credentials: ProviderCredentials | null,
+): string =>
+  redactSecrets(
+    error instanceof Error ? error.message : String(error),
+    Object.values(credentials ?? {}),
+  );
 
 /** Marks an "answered: no data" error so it passes the breaker as a success. */
 class NoData {
@@ -138,13 +156,27 @@ export class ProviderExecutor {
       return { kind: "skipped", reason: "rate_limited" };
     }
 
+    // The unit reserved above pays for the first request.
+    let prepaid = true;
+    const claim = (): boolean => {
+      if (prepaid) {
+        prepaid = false;
+        return true;
+      }
+      return this.rateLimitTracker.tryAcquire(
+        credentials,
+        provider.name,
+        provider.rateLimits,
+      );
+    };
+
     const startedAt = Date.now();
     try {
       // A "no data" answer must reach the breaker as a success: the provider
       // is healthy, and a half-open probe that gets one should close it.
       const result = await breaker.execute<T | NoData>(async () => {
         try {
-          return await operation();
+          return await withRequestBudget(claim, operation);
         } catch (error) {
           if (classifyProviderFailure(error) === "no_data") {
             return new NoData(error);
@@ -155,11 +187,16 @@ export class ProviderExecutor {
 
       this.recordHealth(provider.name, startedAt, true);
       if (result instanceof NoData) {
-        return { kind: "no_data", reason: errorMessage(result.error) };
+        return { kind: "no_data", reason: errorMessage(result.error, credentials) };
       }
       return { kind: "ok", value: result, latencyMs: Date.now() - startedAt };
     } catch (error) {
-      const reason = errorMessage(error);
+      // Our own quota ran out mid-call: the provider did not throttle the key, so
+      // there is nothing to cool down and nothing to hold against it.
+      if (error instanceof RequestBudgetExhaustedError) {
+        return { kind: "skipped", reason: "rate_limited" };
+      }
+      const reason = errorMessage(error, credentials);
       // Only real unavailability counts against the provider's health: a
       // throttled or refused credential says nothing about the provider.
       if (classifyProviderFailure(error) === "unavailable") {
@@ -175,9 +212,15 @@ export class ProviderExecutor {
   getProviderHealth(providerName: string): ProviderHealthSummary {
     const metrics = this.healthMonitor.getMetrics(providerName);
     if (!metrics) {
-      return { status: "enabled", successRate: 1.0, avgLatency: 0 };
+      return {
+        provenance: "registry-default",
+        status: "enabled",
+        successRate: 1.0,
+        avgLatency: 0,
+      };
     }
     return {
+      provenance: "observed",
       status: metrics.status,
       successRate: this.healthMonitor.getSuccessRate(providerName) ?? 1.0,
       avgLatency: metrics.avgLatencyMs,

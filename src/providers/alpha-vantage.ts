@@ -101,12 +101,16 @@ export class AlphaVantageProvider extends BaseProvider {
       ...params,
       apikey: this.apiKey,
     }).toString();
-    const response = await this.http.fetch(`${this.baseUrl}?${qs}`);
-    if (!response.ok) throw httpStatusError("Alpha Vantage", response);
+    try {
+      const response = await this.http.fetch(`${this.baseUrl}?${qs}`);
+      if (!response.ok) throw httpStatusError("Alpha Vantage", response);
 
-    const payload = (await response.json()) as T;
-    throwIfRejected(payload);
-    return payload;
+      const payload = (await response.json()) as T;
+      throwIfRejected(payload);
+      return payload;
+    } catch (error) {
+      return this.handleHttpError(error, `Alpha Vantage ${params.function}`);
+    }
   };
 
   constructor(
@@ -121,6 +125,7 @@ export class AlphaVantageProvider extends BaseProvider {
     }
 
     this.apiKey = apiKey;
+    this.secrets = [this.apiKey];
   }
 
   /**
@@ -271,7 +276,9 @@ export class AlphaVantageProvider extends BaseProvider {
       const response = await this.http.fetch(url);
       return response.ok;
     } catch (error) {
-      this.logger.error("Health check failed:", error);
+      this.logger.error("Health check failed", {
+        error: this.describeError(error),
+      });
       return false;
     }
   }
