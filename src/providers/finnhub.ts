@@ -11,7 +11,6 @@
  */
 
 import { ConfigurationError } from "../errors/index.js";
-import { describeError } from "../utils/redact.js";
 import { BaseProvider } from "./base-provider.js";
 import type {
   ProviderContext,
@@ -83,10 +82,8 @@ export class FinnhubProvider extends BaseProvider {
   private apiKey: string;
 
   /** Bound, generic HTTP getter handed to the extended-capability helpers. */
-  private readonly getter: FinnhubGet = <T,>(
-    path: string,
-    params: Record<string, string | number>,
-  ): Promise<T> => this.get<T>(path, params);
+  private readonly getter: FinnhubGet = (path, params) =>
+    this.get(path, params);
 
   constructor(
     credentials: ProviderCredentials | null,
@@ -98,6 +95,7 @@ export class FinnhubProvider extends BaseProvider {
       throw new ConfigurationError("Finnhub API key is required");
     }
     this.apiKey = apiKey;
+    this.secrets = [this.apiKey];
   }
 
   /**
@@ -111,13 +109,18 @@ export class FinnhubProvider extends BaseProvider {
     const qs = new URLSearchParams(
       Object.entries(params).map(([k, v]): [string, string] => [k, String(v)]),
     ).toString();
-    const response = await this.http.fetch(`${FINNHUB_BASE_URL}${path}?${qs}`, {
-      headers: { "X-Finnhub-Token": this.apiKey },
-    });
-    if (!response.ok) throw await finnhubHttpError(response, this.apiKey);
-    const body: unknown = await response.json();
-    assertValidTokenBody(body);
-    return body as T;
+    try {
+      const response = await this.http.fetch(
+        `${FINNHUB_BASE_URL}${path}?${qs}`,
+        { headers: { "X-Finnhub-Token": this.apiKey } },
+      );
+      if (!response.ok) throw await finnhubHttpError(response, this.apiKey);
+      const body: unknown = await response.json();
+      assertValidTokenBody(body);
+      return body as T;
+    } catch (error) {
+      return this.handleHttpError(error, `Finnhub ${path}`);
+    }
   }
 
   async fetchQuote(symbol: string): Promise<QuoteData> {
@@ -320,7 +323,7 @@ export class FinnhubProvider extends BaseProvider {
       return true;
     } catch (error) {
       this.logger.error("Health check failed", {
-        error: describeError(error, [this.apiKey]),
+        error: this.describeError(error),
       });
       return false;
     }

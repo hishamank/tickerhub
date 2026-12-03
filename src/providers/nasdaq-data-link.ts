@@ -55,6 +55,7 @@ export class NasdaqDataLinkProvider extends BaseProvider {
     }
 
     this.apiKey = apiKey;
+    this.secrets = [this.apiKey];
   }
 
   async fetchQuote(_symbol: string): Promise<QuoteData | null> {
@@ -97,7 +98,7 @@ export class NasdaqDataLinkProvider extends BaseProvider {
         }
       } catch (error: unknown) {
         this.logger.warn(`Failed to fetch indicator ${indicator}:`, {
-          error: error instanceof Error ? error.message : String(error),
+          error: this.describeError(error),
         });
       }
     }

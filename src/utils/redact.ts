@@ -9,21 +9,16 @@ const SECRET_QUERY_PARAM =
   /\b(api[_-]?key|api[_-]?secret|access[_-]?key|access[_-]?token|token|secret)=[^&\s"'<>]+/gi;
 
 /**
- * Credential values shorter than this are not redacted literally: they are flags
- * or placeholders ("paper"), and replacing them would garble ordinary words.
- */
-const MIN_SECRET_LENGTH = 8;
-
-/**
  * Remove key-bearing query parameters, plus any literal `secrets` (raw or
- * URL-encoded) that an upstream echoed back.
+ * URL-encoded) that an upstream echoed back. Every non-empty secret is removed,
+ * however short: a garbled message is better than a leaked key.
  */
 export function redactSecrets(
   text: string,
   secrets: readonly string[] = [],
 ): string {
   const literals = secrets
-    .filter((secret) => secret.length >= MIN_SECRET_LENGTH)
+    .filter((secret) => secret.length > 0)
     .flatMap((secret) => [secret, encodeURIComponent(secret)])
     // Longest first, so a secret containing another is removed whole.
     .sort((a, b) => b.length - a.length);

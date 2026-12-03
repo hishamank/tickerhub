@@ -10,7 +10,6 @@
 
 import { ConfigurationError } from "../errors/index.js";
 import { httpStatusError, validateSymbol } from "./provider-utils.js";
-import { describeError } from "../utils/redact.js";
 import { BaseProvider } from "./base-provider.js";
 import type {
   ProviderContext,
@@ -49,6 +48,7 @@ export class TwelveDataProvider extends BaseProvider {
     }
 
     this.apiKey = apiKey;
+    this.secrets = [this.apiKey];
   }
 
   protected override validateSymbol(symbol: string): void {
@@ -74,7 +74,7 @@ export class TwelveDataProvider extends BaseProvider {
         | TwelveDataErrorResponse;
 
       if ("status" in data && data.status === "error") {
-        handleApiError(data as TwelveDataErrorResponse, symbol, this.logger);
+        this.rejectPayload(data as TwelveDataErrorResponse, symbol);
       }
 
       const quote = data as TwelveDataQuoteResponse;
@@ -134,11 +134,7 @@ export class TwelveDataProvider extends BaseProvider {
       const data = (await response.json()) as TwelveDataTimeSeriesResponse;
 
       if (data.status === "error") {
-        handleApiError(
-          { code: data.code ?? 400, message: data.message ?? "Unknown error", status: "error" },
-          symbol,
-          this.logger,
-        );
+        this.rejectPayload(data, symbol);
       }
 
       if (!data.values || !Array.isArray(data.values) || data.values.length === 0) {
@@ -164,6 +160,22 @@ export class TwelveDataProvider extends BaseProvider {
     }
   }
 
+  /** Raise the typed error for a failure reported inside a 200 response. */
+  private rejectPayload(
+    data: Partial<TwelveDataErrorResponse>,
+    symbol: string,
+  ): never {
+    handleApiError(
+      {
+        code: data.code ?? 400,
+        message: this.redact(data.message ?? "Unknown error"),
+        status: "error",
+      },
+      symbol,
+      this.logger,
+    );
+  }
+
   override async healthCheck(): Promise<boolean> {
     try {
       const url = `${this.baseUrl}/quote?symbol=AAPL&apikey=${this.apiKey}`;
@@ -180,7 +192,7 @@ export class TwelveDataProvider extends BaseProvider {
       return true;
     } catch (error) {
       this.logger.error("Health check failed", {
-        error: describeError(error, [this.apiKey]),
+        error: this.describeError(error),
       });
       return false;
     }

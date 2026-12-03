@@ -60,6 +60,7 @@ export class MarketstackProvider extends BaseProvider {
     }
 
     this.apiKey = apiKey;
+    this.secrets = [this.apiKey];
   }
 
   async fetchQuote(symbol: string): Promise<QuoteData | null> {
@@ -82,7 +83,9 @@ export class MarketstackProvider extends BaseProvider {
 
       const payload = (await response.json()) as MarketstackLatestResponse;
       if (payload.error) {
-        throw this.mapPayloadError(payload.error.message);
+        throw this.mapPayloadError(
+          payload.error.message && this.redact(payload.error.message),
+        );
       }
 
       const record = payload.data?.find((item) => item.symbol === normalizedSymbol)

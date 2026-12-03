@@ -53,6 +53,7 @@ export class PolygonProvider extends BaseProvider {
       throw new ConfigurationError("Polygon API key is required");
     }
     this.apiKey = apiKey;
+    this.secrets = [this.apiKey];
   }
 
   async fetchQuote(symbol: string): Promise<QuoteData | null> {
@@ -239,10 +240,10 @@ export class PolygonProvider extends BaseProvider {
         return await response.json() as T;
       } catch (error) {
         this.logger.error("Failed to parse response", { context });
-        return this.handleHttpError(error, context, [this.apiKey]);
+        return this.handleHttpError(error, context);
       }
     } catch (error) {
-      return this.handleHttpError(error, context, [this.apiKey]);
+      return this.handleHttpError(error, context);
     }
   }
 

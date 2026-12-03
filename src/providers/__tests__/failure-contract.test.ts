@@ -9,6 +9,7 @@
  * the classification the core will see.
  */
 
+import { inspect } from "node:util";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { BUILTIN_PROVIDER_DEFINITIONS } from "../catalog.js";
 import { classifyProviderFailure } from "../../errors/provider-error.js";
@@ -170,4 +171,64 @@ describe("provider failure contract", () => {
       expect((error as Error).message).not.toContain("SECRET-KEY-VALUE");
     },
   );
+
+  // One ordinary key and one short one: length must not matter.
+  const leakCases = names.flatMap((name) =>
+    ["SYNTHETIC-KEY-1", "kEy9"].map((key) => [name, key] as const),
+  );
+
+  describe.each(leakCases)("%s keeps the key %s to itself", (name, key) => {
+    const credentials = { api_key: key, api_secret: "SYNTHETIC-SECRET-2" };
+    const leak = new RegExp(`${key}|SYNTHETIC-SECRET-2`);
+    // Only Alpaca uses (and so can be echoed) the secret.
+    const echo = `Invalid key ${key}${name === "alpaca" ? " SYNTHETIC-SECRET-2" : ""}`;
+
+    async function run(): Promise<{ text: string; calls: number }> {
+      const logged: unknown[] = [];
+      const log = (...args: unknown[]) => void logged.push(args);
+      const provider = REST_PROVIDERS.find((d) => d.name === name)!.create(
+        credentials,
+        {
+          logger: { debug: log, info: log, warn: log, error: log },
+          http: { fetch: (url, init) => fetch(url, init) },
+        },
+      );
+      const errors: unknown[] = [];
+      const collect = (e: unknown) => void errors.push(e);
+      await PRIMARY_CALL[name]!(provider).catch(collect);
+      await provider.fetchQuote("BTC").catch(collect);
+      await provider.fetchHistoricalPrices?.("AAPL", new Date(0), new Date()).catch(collect);
+      await provider.fetchCryptoMarkets?.().catch(collect);
+      await provider.healthCheck?.().catch(collect);
+      const text = inspect([logged, errors], { depth: 12, showHidden: true });
+      return { text, calls: vi.mocked(fetch).mock.calls.length };
+    }
+
+    it("when the transport error echoes them", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          throw new Error(`request refused: ${echo}`);
+        }),
+      );
+      const { text, calls } = await run();
+      expect(calls).toBeGreaterThan(0);
+      expect(text).not.toMatch(leak);
+    });
+
+    it.each([200, 403])("when a %i error body echoes them", async (status) => {
+      respondWith(status, {
+        status: "error",
+        code: 401,
+        message: echo,
+        error: name === "marketstack" ? { message: echo } : echo,
+        "Error Message": echo,
+        Note: echo,
+        Information: echo,
+      });
+      const { text, calls } = await run();
+      expect(calls).toBeGreaterThan(0);
+      expect(text).not.toMatch(leak);
+    });
+  });
 });

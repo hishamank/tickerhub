@@ -63,6 +63,7 @@ export class TradierProvider extends BaseProvider {
       throw new ConfigurationError("Tradier API key is required");
     }
     this.apiKey = apiKey;
+    this.secrets = [this.apiKey];
   }
 
   async fetchQuote(symbol: string): Promise<QuoteData | null> {
@@ -217,7 +218,7 @@ export class TradierProvider extends BaseProvider {
     } catch (error) {
       this.logger.error("Tradier request failed", {
         context,
-        error: error instanceof Error ? error.message : String(error),
+        error: this.describeError(error),
       });
       return this.handleHttpError(error, context);
     }

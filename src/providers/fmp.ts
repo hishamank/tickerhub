@@ -12,7 +12,6 @@
  */
 
 import { ConfigurationError } from "../errors/index.js";
-import { describeError } from "../utils/redact.js";
 import { BaseProvider } from "./base-provider.js";
 import type {
   ProviderContext,
@@ -92,7 +91,7 @@ export class FMPProvider extends BaseProvider {
         apiKey: this.apiKey,
       });
     } catch (error) {
-      return this.handleHttpError(error, `FMP ${label}`, [this.apiKey]);
+      return this.handleHttpError(error, `FMP ${label}`);
     }
   };
 
@@ -106,6 +105,7 @@ export class FMPProvider extends BaseProvider {
       throw new ConfigurationError("FMP API key is required");
     }
     this.apiKey = apiKey;
+    this.secrets = [this.apiKey];
   }
 
   async fetchQuote(symbol: string): Promise<QuoteData | null> {
@@ -287,7 +287,7 @@ export class FMPProvider extends BaseProvider {
       return response.ok;
     } catch (error) {
       this.logger.error("Health check failed", {
-        error: describeError(error, [this.apiKey]),
+        error: this.describeError(error),
       });
       return false;
     }

@@ -110,8 +110,9 @@ Rules of the road:
   the circuit breaker. `httpStatusError` maps the standard statuses for you.
   If the API reports failures inside a 200 response (as Alpha Vantage does),
   check the payload and throw — otherwise a throttled call looks like "no data".
-- **Never put a key in an error or a log.** Pass the key to `handleHttpError`'s
-  `secrets`, and log `describeError(error, [key])` rather than the raw error.
+- **Never put a key in an error or a log.** Set `this.secrets` in the constructor;
+  `this.handleHttpError` then redacts it. Pass upstream text through
+  `this.redact(text)`, and log `this.describeError(error)`, never the raw error.
 - **Return `null` / `[]` for "no data"**, and validate what you return with
   the schemas in `types/validation.ts`.
 - **Implement only the methods the provider supports.** A missing method *is*

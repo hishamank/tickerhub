@@ -25,9 +25,9 @@ describe("redactSecrets", () => {
     );
   });
 
-  it("leaves short credential values alone, so ordinary words survive", () => {
-    expect(redactSecrets("paper trading refused", ["paper", ""])).toBe(
-      "paper trading refused",
+  it("removes short secrets too, and ignores empty ones", () => {
+    expect(redactSecrets("Premium required for abc1234", ["abc1234", ""])).toBe(
+      "Premium required for [REDACTED]",
     );
   });
 });

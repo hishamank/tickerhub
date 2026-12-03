@@ -6,7 +6,6 @@
  */
 
 import { ConfigurationError } from "../errors/index.js";
-import { describeError } from "../utils/redact.js";
 import { BaseProvider } from "./base-provider.js";
 import { httpStatusError } from "./provider-utils.js";
 import type {
@@ -59,6 +58,7 @@ export class TiingoProvider extends BaseProvider {
     }
 
     this.apiKey = apiKey;
+    this.secrets = [this.apiKey];
   }
 
   /**
@@ -240,7 +240,7 @@ export class TiingoProvider extends BaseProvider {
       return response.ok;
     } catch (error) {
       this.logger.error("Health check failed", {
-        error: describeError(error, [this.apiKey]),
+        error: this.describeError(error),
       });
       return false;
     }

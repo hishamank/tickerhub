@@ -12,6 +12,7 @@
  */
 
 import type { Logger } from "../ports/logger.js";
+import { describeError, redactSecrets } from "../utils/redact.js";
 import type { HttpClient } from "../http/http-client.js";
 import type { MarketDataProvider, QuoteData } from "../types/index.js";
 import {
@@ -28,6 +29,8 @@ export abstract class BaseProvider implements MarketDataProvider {
 
   protected readonly logger: Logger;
   protected readonly http: HttpClient;
+  /** Credential values to keep out of errors and logs; set by keyed providers. */
+  protected secrets: readonly string[] = [];
 
   /**
    * @param context - Collaborators supplied by the composition root. Omitted
@@ -58,12 +61,18 @@ export abstract class BaseProvider implements MarketDataProvider {
     validateSymbolUtil(symbol);
   }
 
-  /** Helper: convert an HTTP/network error into a ProviderError. */
-  protected handleHttpError(
-    error: unknown,
-    context: string,
-    secrets: readonly string[] = [],
-  ): never {
-    handleHttpErrorUtil(error, context, secrets);
+  /** Helper: convert an HTTP/network error into a ProviderError, redacted. */
+  protected handleHttpError(error: unknown, context: string): never {
+    handleHttpErrorUtil(error, context, this.secrets);
+  }
+
+  /** Helper: remove this provider's credentials from upstream text. */
+  protected redact(text: string): string {
+    return redactSecrets(text, this.secrets);
+  }
+
+  /** Helper: a redacted summary of a caught error, for logging. */
+  protected describeError(error: unknown): string {
+    return describeError(error, this.secrets);
   }
 }
